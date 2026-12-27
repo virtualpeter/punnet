@@ -1,0 +1,29 @@
+# Binaries
+punnet
+punnet-linux-amd64
+punnet-darwin-amd64
+punnet-darwin-arm64
+*.exe
+*.test
+*.out
+
+# Generated hint indexes and local watch state
+/hints/
+*.db
+
+# Dependency directories
+vendor/
+
+# Go workspace
+go.work
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db

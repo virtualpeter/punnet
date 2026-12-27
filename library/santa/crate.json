@@ -1,0 +1,6 @@
+{
+  "$comment": "Santa disk images contain a vendor pkg; crate copies that installer through.",
+  "com.northpolesec.santa": {
+    "app": "https://github.com/northpolesec/santa/releases/download/{version}/santa-{version}.dmg"
+  }
+}

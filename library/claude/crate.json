@@ -1,0 +1,9 @@
+{
+  "$comment": "Claude currently ships a zip. crate zip support is later work; the recipe still tracks the vendor URL.",
+  "com.anthropic.claudefordesktop": {
+    "app": {
+      "src": "Claude.app",
+      "dest": "/Applications"
+    }
+  }
+}

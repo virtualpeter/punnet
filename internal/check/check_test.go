@@ -1,0 +1,182 @@
+package check
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"punnet/internal/fetch"
+	"punnet/internal/recipe"
+)
+
+func testdata(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "check", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func serve(t *testing.T, body []byte) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(body)
+	}))
+}
+
+func TestJSONChrome(t *testing.T) {
+	srv := serve(t, testdata(t, "chrome.json"))
+	defer srv.Close()
+	r := &recipe.Recipe{
+		ID: "google-chrome",
+		Check: recipe.Check{
+			Kind:    "json",
+			URL:     srv.URL,
+			Version: "releases.0.version",
+		},
+		Download: recipe.Download{URL: "https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg"},
+	}
+	res, err := Run(fetch.New(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Version != "159.0.8154.113" {
+		t.Fatalf("version %q", res.Version)
+	}
+}
+
+func TestJSONClaude(t *testing.T) {
+	srv := serve(t, testdata(t, "claude.json"))
+	defer srv.Close()
+	r := &recipe.Recipe{
+		ID: "claude",
+		Check: recipe.Check{
+			Kind:     "json",
+			URL:      srv.URL,
+			Version:  "currentRelease",
+			Download: "releases.0.updateTo.url",
+		},
+	}
+	res, err := Run(fetch.New(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Version != "20.3155.1" {
+		t.Fatalf("version %q", res.Version)
+	}
+	if res.URL == "" {
+		t.Fatal("missing download url")
+	}
+}
+
+func TestXMLCompanyPortal(t *testing.T) {
+	srv := serve(t, testdata(t, "company-portal.xml"))
+	defer srv.Close()
+	r := &recipe.Recipe{
+		ID: "microsoft-company-portal",
+		Check: recipe.Check{
+			Kind:         "xml",
+			URL:          srv.URL,
+			VersionKey:   "Payload",
+			VersionRegex: `CompanyPortal_([0-9]+(?:\.[0-9]+)+)-`,
+			DownloadKey:  "Location",
+		},
+		Download: recipe.Download{
+			Rewrite: []recipe.Rewrite{{From: "-Upgrade", To: "-Installer"}},
+		},
+	}
+	res, err := Run(fetch.New(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Version != "5.2611.30" {
+		t.Fatalf("version %q", res.Version)
+	}
+	if res.URL != "https://res.public.onecdn.static.microsoft/mro1cdnstorage/C1297A47-86C4-4C1F-97FA-950631F94777/MacAutoupdate/CompanyPortal_5.2611.30-Installer.pkg" {
+		t.Fatalf("url %q", res.URL)
+	}
+}
+
+func TestSparkle(t *testing.T) {
+	srv := serve(t, testdata(t, "sparkle.xml"))
+	defer srv.Close()
+	r := &recipe.Recipe{
+		ID: "demo",
+		Check: recipe.Check{
+			Kind: "sparkle",
+			URL:  srv.URL,
+		},
+	}
+	res, err := Run(fetch.New(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Version != "2.4.1" {
+		t.Fatalf("version %q", res.Version)
+	}
+	if res.URL != "https://example.com/App-2.4.1.dmg" {
+		t.Fatalf("url %q", res.URL)
+	}
+}
+
+func TestGitHubReleases(t *testing.T) {
+	body := testdata(t, "github-releases.json")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/northpolesec/santa/releases" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(body)
+	}))
+	defer srv.Close()
+	client := fetch.New()
+	client.GitHubAPI = srv.URL
+	r := &recipe.Recipe{
+		ID: "santa",
+		Check: recipe.Check{
+			Kind:  "github-releases",
+			Repo:  "northpolesec/santa",
+			Asset: `^santa-[0-9.]+\.dmg$`,
+		},
+	}
+	res, err := Run(client, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Version != "2026.11" {
+		t.Fatalf("version %q", res.Version)
+	}
+	if res.URL != "https://example.com/santa-2026.11.dmg" {
+		t.Fatalf("url %q", res.URL)
+	}
+}
+
+func TestHTTPRedirectVersion(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/latest", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/App-3.2.1.dmg", http.StatusFound)
+	})
+	mux.HandleFunc("/App-3.2.1.dmg", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("dmg"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	r := &recipe.Recipe{
+		ID: "demo",
+		Check: recipe.Check{
+			Kind:         "http",
+			URL:          srv.URL + "/latest",
+			VersionRegex: `App-([0-9.]+)\.dmg`,
+		},
+	}
+	res, err := Run(fetch.New(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Version != "3.2.1" {
+		t.Fatalf("version %q", res.Version)
+	}
+}

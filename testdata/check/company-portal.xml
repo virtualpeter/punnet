@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<array>
+	<dict>
+		<key>Location</key>
+		<string>https://res.public.onecdn.static.microsoft/mro1cdnstorage/C1297A47-86C4-4C1F-97FA-950631F94777/MacAutoupdate/CompanyPortal_5.2611.30-Upgrade.pkg</string>
+		<key>Payload</key>
+		<string>CompanyPortal_5.2611.30-Upgrade.pkg</string>
+		<key>Title</key>
+		<string>Company Portal Update 5.2611.30</string>
+		<key>Update Version</key>
+		<string>53.2612036.000</string>
+	</dict>
+</array>
+</plist>

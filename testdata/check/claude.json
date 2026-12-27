@@ -1,0 +1,11 @@
+{
+  "currentRelease": "20.3155.1",
+  "releases": [
+    {
+      "version": "20.3155.1",
+      "updateTo": {
+        "url": "https://downloads.claude.ai/releases/darwin/universal/20.3155.1/Claude.zip"
+      }
+    }
+  ]
+}
