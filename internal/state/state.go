@@ -9,10 +9,30 @@ import (
 
 // Record is the last successful or failed check for one product.
 type Record struct {
-	Version   string    `json:"version,omitempty"`
-	URL       string    `json:"url,omitempty"`
-	CheckedAt time.Time `json:"checked_at"`
-	Error     string    `json:"error,omitempty"`
+	Version         string    `json:"version,omitempty"`
+	URL             string    `json:"url,omitempty"`
+	UpstreamVersion string    `json:"upstream_version,omitempty"`
+	UpstreamURL     string    `json:"upstream_url,omitempty"`
+	Held            bool      `json:"held,omitempty"`
+	CheckedAt       time.Time `json:"checked_at"`
+	Error           string    `json:"error,omitempty"`
+	BuiltVersion    string    `json:"built_version,omitempty"`
+	BuiltURL        string    `json:"built_url,omitempty"`
+	BuiltPath       string    `json:"built_path,omitempty"`
+	BuiltAt         time.Time `json:"built_at,omitempty"`
+	BuildError      string    `json:"build_error,omitempty"`
+}
+
+// AlreadyBuilt reports whether this version and URL already produced a pkg.
+func (r Record) AlreadyBuilt(version, url string) bool {
+	if r.BuiltVersion == "" || r.BuiltPath == "" {
+		return false
+	}
+	if r.BuiltVersion != version || r.BuiltURL != url {
+		return false
+	}
+	_, err := os.Stat(r.BuiltPath)
+	return err == nil
 }
 
 // File is the on-disk watch state.

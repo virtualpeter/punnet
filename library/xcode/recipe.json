@@ -1,7 +1,0 @@
-{
-  "id": "xcode",
-  "name": "Xcode",
-  "bundle_id": "com.apple.dt.Xcode",
-  "homepage": "https://developer.apple.com/xcode/",
-  "curation": "catalog"
-}

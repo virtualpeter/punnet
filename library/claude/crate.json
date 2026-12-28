@@ -1,9 +1,6 @@
 {
-  "$comment": "Claude currently ships a zip. crate zip support is later work; the recipe still tracks the vendor URL.",
+  "$comment": "Vendor PKG from the same release hash as the Squirrel zip feed.",
   "com.anthropic.claudefordesktop": {
-    "app": {
-      "src": "Claude.app",
-      "dest": "/Applications"
-    }
+    "app": "{url}"
   }
 }

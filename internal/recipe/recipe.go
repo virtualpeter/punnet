@@ -6,31 +6,33 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 )
 
-const (
-	CurationCatalog = "catalog"
-	CurationWanted  = "wanted"
-	CurationHeld    = "held"
-	CurationIgnored = "ignored"
-)
-
 var idPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-// Recipe is the curated record for one product.
+// Recipe is one app in the library.
 type Recipe struct {
 	ID       string            `json:"id"`
 	Name     string            `json:"name"`
 	BundleID string            `json:"bundle_id,omitempty"`
 	TeamID   string            `json:"team_id,omitempty"`
 	Homepage string            `json:"homepage,omitempty"`
-	Curation string            `json:"curation"`
 	Check    Check             `json:"check,omitempty"`
 	Download Download          `json:"download,omitempty"`
+	Track    Track             `json:"track,omitempty"`
 	Hints    map[string]string `json:"hints,omitempty"`
 	Dir      string            `json:"-"`
+	Parent   string            `json:"-"`
+}
+
+// Track says which upstream version changes this library app will follow.
+type Track struct {
+	Within string   `json:"within,omitempty"`
+	Line   string   `json:"line,omitempty"`
+	Lines  []string `json:"lines,omitempty"`
 }
 
 // Check describes how to learn the current upstream version.
@@ -58,15 +60,6 @@ type Download struct {
 type Rewrite struct {
 	From string `json:"from"`
 	To   string `json:"to"`
-}
-
-func ValidCuration(s string) bool {
-	switch s {
-	case CurationCatalog, CurationWanted, CurationHeld, CurationIgnored:
-		return true
-	default:
-		return false
-	}
 }
 
 func ValidCheckKind(s string) bool {
@@ -136,14 +129,11 @@ func (r *Recipe) Validate() error {
 	if r.Name == "" {
 		return fmt.Errorf("name is required")
 	}
-	if !ValidCuration(r.Curation) {
-		return fmt.Errorf("curation %q is not catalog, wanted, held, or ignored", r.Curation)
-	}
 	if !ValidCheckKind(r.Check.Kind) {
 		return fmt.Errorf("check kind %q is not supported", r.Check.Kind)
 	}
-	if r.Curation == CurationWanted && r.Check.Kind == "" {
-		return fmt.Errorf("wanted products need a check kind")
+	if r.Check.Kind == "" {
+		return fmt.Errorf("check kind is required")
 	}
 	if r.Check.VersionRegex != "" {
 		if _, err := regexp.Compile(r.Check.VersionRegex); err != nil {
@@ -160,7 +150,44 @@ func (r *Recipe) Validate() error {
 			return fmt.Errorf("asset: %w", err)
 		}
 	}
+	if !ValidTrackWithin(r.Track.Within) {
+		return fmt.Errorf("track within %q is not supported", r.Track.Within)
+	}
+	if r.Track.Line != "" && len(r.Track.Lines) > 0 {
+		return fmt.Errorf("track cannot set both line and lines")
+	}
+	if len(r.Track.Lines) > 0 && !r.Track.Active() {
+		return fmt.Errorf("track lines need within major, minor, or patch")
+	}
+	seen := map[string]bool{}
+	for _, line := range r.Track.Lines {
+		if strings.TrimSpace(line) == "" {
+			return fmt.Errorf("track lines cannot be empty")
+		}
+		if seen[line] {
+			return fmt.Errorf("duplicate track line %q", line)
+		}
+		seen[line] = true
+	}
 	return nil
+}
+
+func ValidTrackWithin(s string) bool {
+	switch s {
+	case "", "latest", "major", "minor", "patch":
+		return true
+	default:
+		return false
+	}
+}
+
+func (t Track) Active() bool {
+	switch t.Within {
+	case "major", "minor", "patch":
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *Recipe) Hint(source string) string {
@@ -185,5 +212,41 @@ func (r *Recipe) ResolveDownload(version, checkedURL string) string {
 		u = r.Download.URL
 	}
 	u = strings.ReplaceAll(u, "{version}", version)
+	u = strings.ReplaceAll(u, "{line}", r.Track.Line)
+	u = ResolveArch(u)
 	return r.ApplyRewrites(u)
+}
+
+// ResolveArch replaces recipe CPU markers with the host architecture token.
+func ResolveArch(s string) string {
+	arch := "aarch64"
+	if runtime.GOARCH == "amd64" || runtime.GOARCH == "386" {
+		arch = "x64"
+	}
+	s = strings.ReplaceAll(s, "{arch}", arch)
+	s = strings.ReplaceAll(s, "${cpu_arch}", arch)
+	return s
+}
+
+// CratePath is the applecrate manifest beside recipe.json.
+func (r *Recipe) CratePath() string {
+	return filepath.Join(r.Dir, "crate.json")
+}
+
+// RenderCrateJSON substitutes {version}, {url}, and {line} in a crate manifest.
+func RenderCrateJSON(src []byte, version, url, line string) []byte {
+	s := string(src)
+	s = strings.ReplaceAll(s, "{version}", version)
+	s = strings.ReplaceAll(s, "{url}", url)
+	s = strings.ReplaceAll(s, "{line}", line)
+	return []byte(s)
+}
+
+// LoadCrateJSON reads and renders the product crate.json.
+func (r *Recipe) LoadCrateJSON(version, url string) ([]byte, error) {
+	data, err := os.ReadFile(r.CratePath())
+	if err != nil {
+		return nil, err
+	}
+	return RenderCrateJSON(data, version, url, r.Track.Line), nil
 }

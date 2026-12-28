@@ -154,6 +154,60 @@ func TestGitHubReleases(t *testing.T) {
 	}
 }
 
+func TestTrackMajorSelectsGitHubRelease(t *testing.T) {
+	body := []byte(`[
+  {"tag_name":"2027.1","name":"2027.1","draft":false,"prerelease":false,"assets":[{"name":"santa-2027.1.dmg","browser_download_url":"https://example.com/santa-2027.1.dmg"}]},
+  {"tag_name":"2026.11","name":"2026.11","draft":false,"prerelease":false,"assets":[{"name":"santa-2026.11.dmg","browser_download_url":"https://example.com/santa-2026.11.dmg"}]}
+]`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(body)
+	}))
+	defer srv.Close()
+	client := fetch.New()
+	client.GitHubAPI = srv.URL
+	r := &recipe.Recipe{
+		ID: "santa",
+		Check: recipe.Check{
+			Kind:  "github-releases",
+			Repo:  "northpolesec/santa",
+			Asset: `^santa-[0-9.]+\.dmg$`,
+		},
+		Track: recipe.Track{Within: "major", Line: "2026"},
+	}
+	res, err := RunAt(client, r, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Held || res.Version != "2026.11" || res.UpstreamVersion != "2027.1" {
+		t.Fatalf("got %#v", res)
+	}
+	if res.URL != "https://example.com/santa-2026.11.dmg" {
+		t.Fatalf("url %q", res.URL)
+	}
+}
+
+func TestTrackMajorHoldsLatestOnlyFeed(t *testing.T) {
+	srv := serve(t, []byte(`{"currentRelease":"2.0.0"}`))
+	defer srv.Close()
+	r := &recipe.Recipe{
+		ID: "demo",
+		Check: recipe.Check{
+			Kind:    "json",
+			URL:     srv.URL,
+			Version: "currentRelease",
+		},
+		Download: recipe.Download{URL: "https://example.com/latest.dmg"},
+		Track:    recipe.Track{Within: "major", Line: "1"},
+	}
+	res, err := RunAt(fetch.New(), r, "1.4.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Held || res.Version != "" || res.UpstreamVersion != "2.0.0" {
+		t.Fatalf("got %#v", res)
+	}
+}
+
 func TestHTTPRedirectVersion(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/latest", func(w http.ResponseWriter, r *http.Request) {

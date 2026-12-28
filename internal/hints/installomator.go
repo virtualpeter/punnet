@@ -88,6 +88,9 @@ func ParseInstallomatorLabel(body []byte) (Item, bool) {
 	}
 	if u, ok := fields["downloadURL"]; ok {
 		item.URL = u
+		if strings.Contains(u, "${") {
+			item.Computed = true
+		}
 	} else if rawURL, ok := raw["downloadURL"]; ok {
 		item.Computed = true
 		item.Notes = "downloadURL is computed"

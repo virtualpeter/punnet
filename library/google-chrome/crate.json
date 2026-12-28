@@ -1,8 +1,8 @@
 {
-  "$comment": "Filled for later punnet build. Chrome URL is the current stable disk image.",
+  "$comment": "Rebuild a component pkg from the current stable disk image.",
   "com.google.Chrome": {
     "app": {
-      "src": "https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg:Google Chrome.app",
+      "src": "{url}:Google Chrome.app",
       "dest": "/Applications"
     }
   }

@@ -36,14 +36,40 @@ func empty(s string) string {
 // Compare reports hint drift for one recipe against imported indexes.
 func Compare(r *recipe.Recipe, indexes map[string]*hints.Index, rec state.Record) []Finding {
 	var out []Finding
-	if token := r.Hint(hints.SourceHomebrew); token != "" {
+	for _, token := range hintTokens(r, hints.SourceHomebrew, indexes[hints.SourceHomebrew]) {
 		out = append(out, compareHomebrew(r, indexes[hints.SourceHomebrew], token, rec)...)
 	}
-	if label := r.Hint(hints.SourceInstallomator); label != "" {
+	for _, label := range hintTokens(r, hints.SourceInstallomator, indexes[hints.SourceInstallomator]) {
 		out = append(out, compareInstallomator(r, indexes[hints.SourceInstallomator], label, rec)...)
 	}
-	if id := r.Hint(hints.SourceAutoPkg); id != "" {
+	for _, id := range hintTokens(r, hints.SourceAutoPkg, indexes[hints.SourceAutoPkg]) {
 		out = append(out, compareAutoPkg(r, indexes[hints.SourceAutoPkg], id)...)
+	}
+	return out
+}
+
+func hintTokens(r *recipe.Recipe, source string, idx *hints.Index) []string {
+	if token := r.Hint(source); token != "" {
+		return []string{token}
+	}
+	if idx == nil || len(idx.Items) == 0 {
+		return nil
+	}
+	if _, ok := idx.Get(r.ID); ok {
+		return []string{r.ID}
+	}
+	wantKey := hints.ProductKey(hints.Item{ID: r.ID, Name: r.Name})
+	var out []string
+	seen := map[string]bool{}
+	for _, item := range idx.Sorted() {
+		if hints.LibraryID(item) != r.ID && (wantKey == "" || hints.ProductKey(item) != wantKey) {
+			continue
+		}
+		if seen[item.ID] {
+			continue
+		}
+		seen[item.ID] = true
+		out = append(out, item.ID)
 	}
 	return out
 }

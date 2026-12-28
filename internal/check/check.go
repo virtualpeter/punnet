@@ -5,16 +5,21 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"punnet/internal/fetch"
 	"punnet/internal/recipe"
+	"punnet/internal/track"
 )
 
-// Result is the current upstream version and download URL.
+// Result is the accepted version and download URL after track policy.
 type Result struct {
-	Version string
-	URL     string
+	Version         string
+	URL             string
+	UpstreamVersion string
+	UpstreamURL     string
+	Held            bool
 }
 
 type githubRelease struct {
@@ -30,64 +35,116 @@ type githubAsset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-// Run executes the recipe check.
+// Run executes the recipe check and follows the latest upstream version.
 func Run(client *fetch.Client, r *recipe.Recipe) (Result, error) {
+	return RunAt(client, r, "")
+}
+
+// RunAt executes the recipe check and applies track policy against current.
+func RunAt(client *fetch.Client, r *recipe.Recipe, current string) (Result, error) {
 	if r.Check.Kind == "" {
 		return Result{}, fmt.Errorf("%s: no check configured", r.ID)
 	}
-	var (
-		res Result
-		err error
-	)
-	switch r.Check.Kind {
-	case "github-releases":
-		res, err = checkGitHub(client, r)
-	case "sparkle":
-		res, err = checkSparkle(client, r)
-	case "xml":
-		res, err = checkXML(client, r)
-	case "json":
-		res, err = checkJSON(client, r)
-	case "http":
-		res, err = checkHTTP(client, r)
-	default:
-		return Result{}, fmt.Errorf("%s: unknown check kind %q", r.ID, r.Check.Kind)
-	}
+	resolved := *r
+	resolved.Check.URL = recipe.ResolveArch(r.Check.URL)
+	resolved.Download.URL = recipe.ResolveArch(r.Download.URL)
+	r = &resolved
+	candidates, err := checkCandidates(client, r)
 	if err != nil {
 		return Result{}, err
 	}
-	res.URL = r.ResolveDownload(res.Version, res.URL)
-	if res.Version == "" {
+	if len(candidates) == 0 || candidates[0].Version == "" {
 		return Result{}, fmt.Errorf("%s: check returned an empty version", r.ID)
 	}
-	return res, nil
+	for i := range candidates {
+		candidates[i].URL = r.ResolveDownload(candidates[i].Version, candidates[i].URL)
+	}
+	latest := candidates[0]
+	out := Result{
+		Version:         latest.Version,
+		URL:             latest.URL,
+		UpstreamVersion: latest.Version,
+		UpstreamURL:     latest.URL,
+	}
+	if !r.Track.Active() {
+		return out, nil
+	}
+	line := track.Current(r, current)
+	if line == "" || track.Same(latest.Version, line, r.Track.Within) {
+		return out, nil
+	}
+	out.Held = true
+	for _, cand := range candidates {
+		if !track.Same(cand.Version, line, r.Track.Within) {
+			continue
+		}
+		if cand.Version != latest.Version && !strings.Contains(cand.URL, cand.Version) {
+			continue
+		}
+		out.Version = cand.Version
+		out.URL = cand.URL
+		return out, nil
+	}
+	out.Version = ""
+	out.URL = ""
+	return out, nil
 }
 
-func checkGitHub(client *fetch.Client, r *recipe.Recipe) (Result, error) {
+func checkCandidates(client *fetch.Client, r *recipe.Recipe) ([]Result, error) {
+	switch r.Check.Kind {
+	case "github-releases":
+		return listGitHub(client, r)
+	case "sparkle":
+		return listSparkle(client, r)
+	case "xml":
+		res, err := checkXML(client, r)
+		if err != nil {
+			return nil, err
+		}
+		return []Result{res}, nil
+	case "json":
+		return listJSON(client, r)
+	case "http":
+		res, err := checkHTTP(client, r)
+		if err != nil {
+			return nil, err
+		}
+		return []Result{res}, nil
+	default:
+		return nil, fmt.Errorf("%s: unknown check kind %q", r.ID, r.Check.Kind)
+	}
+}
+
+func listGitHub(client *fetch.Client, r *recipe.Recipe) ([]Result, error) {
 	repo := r.Check.Repo
 	if repo == "" {
-		return Result{}, fmt.Errorf("github-releases needs repo")
+		return nil, fmt.Errorf("github-releases needs repo")
 	}
 	api := client.GitHubAPI
 	if api == "" {
 		api = "https://api.github.com"
 	}
-	endpoint := api + "/repos/" + repo + "/releases?per_page=20"
+	perPage := "20"
+	if r.Track.Active() {
+		perPage = "100"
+	}
+	endpoint := api + "/repos/" + repo + "/releases?per_page=" + perPage
 	body, _, err := client.Get(endpoint)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	var releases []githubRelease
 	if err := json.Unmarshal(body, &releases); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	var assetRe *regexp.Regexp
 	if r.Check.Asset != "" {
 		assetRe, err = regexp.Compile(r.Check.Asset)
 		if err != nil {
-			return Result{}, err
+			return nil, err
 		}
 	}
+	var out []Result
 	for _, rel := range releases {
 		if rel.Draft {
 			continue
@@ -116,44 +173,74 @@ func checkGitHub(client *fetch.Client, r *recipe.Recipe) (Result, error) {
 		} else if len(rel.Assets) > 0 {
 			download = rel.Assets[0].BrowserDownloadURL
 		}
-		return Result{Version: version, URL: download}, nil
+		out = append(out, Result{Version: version, URL: download})
 	}
-	return Result{}, fmt.Errorf("no matching GitHub release for %s", repo)
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no matching GitHub release for %s", repo)
+	}
+	return out, nil
 }
 
-func checkSparkle(client *fetch.Client, r *recipe.Recipe) (Result, error) {
+func listSparkle(client *fetch.Client, r *recipe.Recipe) ([]Result, error) {
 	if r.Check.URL == "" {
-		return Result{}, fmt.Errorf("sparkle needs url")
+		return nil, fmt.Errorf("sparkle needs url")
 	}
 	body, _, err := client.Get(r.Check.URL)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
-	res, err := parseSparkle(body)
+	items, err := parseSparkleItems(body)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	if r.Check.VersionRegex != "" {
-		res.Version, err = applyRegex(res.Version, r.Check.VersionRegex, "sparkle version")
-		if err != nil {
-			return Result{}, err
+		var filtered []Result
+		for _, item := range items {
+			version, err := applyRegex(item.Version, r.Check.VersionRegex, "sparkle version")
+			if err != nil {
+				continue
+			}
+			item.Version = version
+			filtered = append(filtered, item)
 		}
+		items = filtered
 	}
-	return res, nil
+	if len(items) == 0 {
+		return nil, fmt.Errorf("sparkle appcast has no versioned items")
+	}
+	return items, nil
 }
 
-func checkJSON(client *fetch.Client, r *recipe.Recipe) (Result, error) {
+func listJSON(client *fetch.Client, r *recipe.Recipe) ([]Result, error) {
 	if r.Check.URL == "" {
-		return Result{}, fmt.Errorf("json check needs url")
+		return nil, fmt.Errorf("json check needs url")
 	}
 	if r.Check.Version == "" {
-		return Result{}, fmt.Errorf("json check needs version path")
+		return nil, fmt.Errorf("json check needs version path")
 	}
 	body, _, err := client.Get(r.Check.URL)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
-	version, err := lookupJSON(body, r.Check.Version)
+	latest, err := jsonResult(body, r, r.Check.Version, r.Check.Download)
+	if err != nil {
+		return nil, err
+	}
+	out := []Result{latest}
+	if !r.Track.Active() {
+		return out, nil
+	}
+	for _, cand := range scanJSONArray(body, r) {
+		if cand.Version == latest.Version {
+			continue
+		}
+		out = append(out, cand)
+	}
+	return out, nil
+}
+
+func jsonResult(body []byte, r *recipe.Recipe, versionPath, downloadPath string) (Result, error) {
+	version, err := lookupJSON(body, versionPath)
 	if err != nil {
 		return Result{}, err
 	}
@@ -164,13 +251,67 @@ func checkJSON(client *fetch.Client, r *recipe.Recipe) (Result, error) {
 		}
 	}
 	download := ""
-	if r.Check.Download != "" {
-		download, err = lookupJSON(body, r.Check.Download)
+	if downloadPath != "" {
+		download, err = lookupJSON(body, downloadPath)
 		if err != nil {
 			return Result{}, err
 		}
 	}
 	return Result{Version: version, URL: download}, nil
+}
+
+func scanJSONArray(body []byte, r *recipe.Recipe) []Result {
+	prefix, _, suffix, ok := splitIndexedPath(r.Check.Version)
+	if !ok {
+		return nil
+	}
+	downloadPrefix, _, downloadSuffix, downloadIndexed := splitIndexedPath(r.Check.Download)
+	var out []Result
+	for i := 0; i < 100; i++ {
+		versionPath := joinIndexedPath(prefix, i, suffix)
+		downloadPath := ""
+		if downloadIndexed && downloadPrefix == prefix {
+			downloadPath = joinIndexedPath(downloadPrefix, i, downloadSuffix)
+		}
+		cand, err := jsonResult(body, r, versionPath, downloadPath)
+		if err != nil {
+			break
+		}
+		if cand.Version == "" {
+			break
+		}
+		out = append(out, cand)
+	}
+	return out
+}
+
+func splitIndexedPath(path string) (prefix string, index int, suffix string, ok bool) {
+	if path == "" {
+		return "", 0, "", false
+	}
+	parts := strings.Split(path, ".")
+	for i, part := range parts {
+		if part == "0" {
+			prefix = strings.Join(parts[:i], ".")
+			suffix = strings.Join(parts[i+1:], ".")
+			return prefix, 0, suffix, true
+		}
+	}
+	return "", 0, "", false
+}
+
+func joinIndexedPath(prefix string, index int, suffix string) string {
+	idx := strconv.Itoa(index)
+	switch {
+	case prefix == "" && suffix == "":
+		return idx
+	case prefix == "":
+		return idx + "." + suffix
+	case suffix == "":
+		return prefix + "." + idx
+	default:
+		return prefix + "." + idx + "." + suffix
+	}
 }
 
 func checkXML(client *fetch.Client, r *recipe.Recipe) (Result, error) {

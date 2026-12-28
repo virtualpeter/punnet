@@ -32,6 +32,30 @@ func TestHomebrewURLDrift(t *testing.T) {
 	}
 }
 
+func TestMatchLibraryAppWithoutStoredHint(t *testing.T) {
+	r := &recipe.Recipe{
+		ID:     "santa",
+		Name:   "Santa",
+		TeamID: "ZMCG7MLDV9",
+		Check:  recipe.Check{Kind: "github-releases", Repo: "northpolesec/santa"},
+	}
+	idx := &hints.Index{
+		Source: hints.SourceInstallomator,
+		Items: map[string]hints.Item{
+			"santa": {
+				ID:     "santa",
+				Name:   "Santa",
+				TeamID: "EQHXZ8M8AV",
+				Repo:   "northpolesec/santa",
+			},
+		},
+	}
+	findings := Compare(r, map[string]*hints.Index{hints.SourceInstallomator: idx}, state.Record{})
+	if len(findings) != 1 || findings[0].Field != "team_id" {
+		t.Fatalf("expected team drift without stored hint, got %#v", findings)
+	}
+}
+
 func TestInstallomatorTeamDrift(t *testing.T) {
 	r := &recipe.Recipe{
 		ID:     "santa",

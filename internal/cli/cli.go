@@ -1,13 +1,16 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"punnet/internal/build"
 	"punnet/internal/check"
 	"punnet/internal/drift"
 	"punnet/internal/fetch"
@@ -15,6 +18,7 @@ import (
 	"punnet/internal/paths"
 	"punnet/internal/recipe"
 	"punnet/internal/state"
+	"punnet/internal/track"
 )
 
 type config struct {
@@ -48,14 +52,20 @@ func Run(args []string, version string) error {
 	switch cmd {
 	case "import":
 		return cmdImport(cfg, rest)
-	case "catalog":
-		return cmdCatalog(cfg, rest)
-	case "wanted":
-		return cmdWanted(cfg, rest)
+	case "search":
+		return cmdSearch(cfg, rest)
+	case "add":
+		return cmdAdd(cfg, rest)
+	case "set":
+		return cmdSet(cfg, rest)
+	case "catalog", "wanted", "status", "list":
+		return cmdStatus(cfg, rest)
 	case "show":
 		return cmdShow(cfg, rest)
 	case "check":
 		return cmdCheck(cfg, rest)
+	case "build":
+		return cmdBuild(cfg, rest)
 	case "hints":
 		return cmdHints(cfg, rest)
 	default:
@@ -69,18 +79,45 @@ func usage() {
 
 Commands:
   import    Refresh a hint index from Homebrew, Installomator, or AutoPkg
-  catalog   List library products and imported hints
-  wanted    List curated products marked wanted
-  show      Show one product, last check, and hint drift
-  check     Poll wanted products for new upstream versions
-  hints     Report community hint drift against the library
+  search    Find hint matches for a product name
+  add       Add a product to the library
+  set       Change a product already in the library
+  status    List library apps and their version/build state
+  show      Show one library app
+  check     Poll library apps for new upstream versions
+  build     Build library apps, or one app with --id
+  hints     Optional: compare library apps with community catalogs
   version   Print the punnet version
 
+See the apps you care about:
+  punnet status
+  punnet check --id santa
+  punnet build --id santa
+
+Add a GitHub product:
+  punnet add santa --name Santa --check github-releases --repo northpolesec/santa --asset '^santa-[0-9.]+\\.dmg$' --bundle-id com.northpolesec.santa
+
+Add an app rebuilt from a disk image:
+  punnet add google-chrome --name 'Google Chrome' --check json --url https://example.com/version.json --version-path version --download-url https://example.com/chrome.dmg --app-name 'Google Chrome.app' --bundle-id com.google.Chrome
+
+Change an app already in the library:
+  punnet set santa --app-name Santa.app
+  punnet set microsoft-company-portal --track major
+  punnet set microsoft-company-portal --adopt
+  punnet set amazon-corretto --track major --track-lines 17,21,25
+
+Find hints, then add one:
+  punnet search santa
+  punnet add santa
+  punnet search amazon corretto
+  punnet add amazon-corretto
+
 Environment:
-  PUNNET_LIBRARY         Recipe library directory (default: ./library)
-  PUNNET_HOME            State and hint index directory
+  PUNNET_LIBRARY         Recipe library directory (default: ./library, or library beside the punnet binary)
+  PUNNET_HOME            State, hint indexes, and PKGs (default: ~/.local/share/punnet)
   PUNNET_GITHUB_TOKEN    GitHub token for release checks
   GITHUB_TOKEN           Fallback GitHub token
+  CRATE                  Path to the crate binary
   PUNNET_HOMEBREW_URL    Override Homebrew cask API URL
   PUNNET_INSTALLOMATOR_URL
   PUNNET_AUTOPKG_URL
@@ -118,98 +155,85 @@ func cmdImport(cfg config, args []string) error {
 	return nil
 }
 
-func cmdCatalog(cfg config, args []string) error {
-	fs := flag.NewFlagSet("catalog", flag.ContinueOnError)
-	hintsOnly := fs.Bool("hints", false, "include imported hint products")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	lib, err := recipe.LoadLibrary(cfg.library)
+func cmdStatus(cfg config, args []string) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	help, err := parseFlags(fs, args)
 	if err != nil {
 		return err
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNAME\tCURATION\tSOURCE")
-	seen := map[string]bool{}
-	for _, r := range lib {
-		fmt.Fprintf(w, "%s\t%s\t%s\tlibrary\n", r.ID, r.Name, r.Curation)
-		seen[r.ID] = true
-		for _, token := range r.Hints {
-			seen[token] = true
-		}
-	}
-	if *hintsOnly || len(lib) == 0 {
-		indexes, err := hints.LoadAll(cfg.home)
-		if err != nil {
-			return err
-		}
-		for _, source := range []string{hints.SourceHomebrew, hints.SourceInstallomator, hints.SourceAutoPkg} {
-			idx := indexes[source]
-			for _, item := range idx.Sorted() {
-				if seen[item.ID] {
-					continue
-				}
-				name := item.Name
-				if name == "" {
-					name = item.ID
-				}
-				fmt.Fprintf(w, "%s\t%s\tcatalog\t%s\n", item.ID, name, source)
-				seen[item.ID] = true
-			}
-		}
-	} else {
-		indexes, err := hints.LoadAll(cfg.home)
-		if err != nil {
-			return err
-		}
-		n := 0
-		for _, idx := range indexes {
-			n += len(idx.Items)
-		}
-		if n > 0 {
-			fmt.Fprintf(os.Stderr, "%d hint products available; punnet catalog --hints to list them\n", n)
-		}
-	}
-	return w.Flush()
-}
-
-func cmdWanted(cfg config, args []string) error {
-	fs := flag.NewFlagSet("wanted", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
-		return err
+	if help {
+		return nil
 	}
 	lib, err := recipe.LoadLibrary(cfg.library)
 	if err != nil {
+		if os.IsNotExist(err) {
+			printEmptyLibrary()
+			return nil
+		}
 		return err
 	}
 	st, err := state.Load(cfg.home)
 	if err != nil {
 		return err
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNAME\tVERSION\tCHECKED")
-	for _, r := range lib {
-		if r.Curation != recipe.CurationWanted {
-			continue
-		}
-		rec, _ := st.Get(r.ID)
-		checked := "-"
-		if !rec.CheckedAt.IsZero() {
-			checked = rec.CheckedAt.UTC().Format(time.RFC3339)
-		}
-		version := rec.Version
-		if version == "" {
-			version = "-"
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", r.ID, r.Name, version, checked)
+	if len(lib) == 0 {
+		printEmptyLibrary()
+		return nil
 	}
-	return w.Flush()
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tNAME\tVERSION\tCHECKED\tBUILT\tSTATE")
+	for _, r := range recipe.ExpandAll(lib) {
+		rec, _ := st.Get(r.ID)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			r.ID, r.Name, dash(rec.Version), checkedAt(rec), dash(rec.BuiltVersion), productState(r, rec))
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	fmt.Println("Build one product with: punnet build --id <id>")
+	return nil
+}
+
+func checkedAt(rec state.Record) string {
+	if rec.CheckedAt.IsZero() {
+		return "-"
+	}
+	return rec.CheckedAt.UTC().Format(time.RFC3339)
+}
+
+func productState(r *recipe.Recipe, rec state.Record) string {
+	if rec.BuildError != "" {
+		return "build error"
+	}
+	if rec.Error != "" {
+		return "check error"
+	}
+	if r.Check.Kind == "" {
+		return "needs check"
+	}
+	if rec.Version == "" {
+		if rec.Held {
+			return "held"
+		}
+		return "unchecked"
+	}
+	if rec.Held {
+		return "held"
+	}
+	if rec.BuiltVersion == rec.Version && rec.BuiltPath != "" {
+		return "built"
+	}
+	return "ready"
 }
 
 func cmdShow(cfg config, args []string) error {
 	fs := flag.NewFlagSet("show", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	help, err := parseFlags(fs, args)
+	if err != nil {
 		return err
+	}
+	if help {
+		return nil
 	}
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: punnet show <id>")
@@ -220,9 +244,21 @@ func cmdShow(cfg config, args []string) error {
 		return err
 	}
 	var found *recipe.Recipe
+	var family *recipe.Recipe
 	for _, r := range lib {
 		if r.ID == id {
+			family = r
 			found = r
+			break
+		}
+		for _, inst := range r.Expand() {
+			if inst.ID == id {
+				found = inst
+				family = r
+				break
+			}
+		}
+		if found != nil {
 			break
 		}
 	}
@@ -233,10 +269,12 @@ func cmdShow(cfg config, args []string) error {
 	if err != nil {
 		return err
 	}
+	if family != nil && len(family.Track.Lines) > 0 && found.ID == family.ID {
+		return showFamily(family, st)
+	}
 	rec, _ := st.Get(found.ID)
 	fmt.Printf("id:        %s\n", found.ID)
 	fmt.Printf("name:      %s\n", found.Name)
-	fmt.Printf("curation:  %s\n", found.Curation)
 	if found.BundleID != "" {
 		fmt.Printf("bundle:    %s\n", found.BundleID)
 	}
@@ -258,8 +296,20 @@ func cmdShow(cfg config, args []string) error {
 	if found.Download.URL != "" {
 		fmt.Printf("download:  %s\n", found.Download.URL)
 	}
+	if found.Track.Within != "" {
+		fmt.Printf("track:     %s\n", found.Track.Within)
+	}
+	if found.Track.Line != "" {
+		fmt.Printf("track line: %s\n", found.Track.Line)
+	}
+	if found.Parent != "" {
+		fmt.Printf("family:    %s\n", found.Parent)
+	}
 	if rec.Version != "" {
 		fmt.Printf("version:   %s\n", rec.Version)
+	}
+	if rec.Held && rec.UpstreamVersion != "" {
+		fmt.Printf("upstream:  %s\n", rec.UpstreamVersion)
 	}
 	if rec.URL != "" {
 		fmt.Printf("last url:  %s\n", rec.URL)
@@ -270,46 +320,30 @@ func cmdShow(cfg config, args []string) error {
 	if !rec.CheckedAt.IsZero() {
 		fmt.Printf("checked:   %s\n", rec.CheckedAt.UTC().Format(time.RFC3339))
 	}
-	indexes, err := hints.LoadAll(cfg.home)
-	if err != nil {
-		return err
+	if rec.BuiltPath != "" {
+		fmt.Printf("built:     %s\n", rec.BuiltPath)
 	}
-	printHintMatches(found, indexes)
-	findings := drift.Compare(found, indexes, rec)
-	if len(findings) == 0 {
-		fmt.Println("drift:     none reported")
-		return nil
+	if rec.BuiltVersion != "" {
+		fmt.Printf("built ver: %s\n", rec.BuiltVersion)
 	}
-	fmt.Println("drift:")
-	for _, f := range findings {
-		fmt.Printf("  %s\n", f.String())
+	if rec.BuildError != "" {
+		fmt.Printf("build err: %s\n", rec.BuildError)
 	}
 	return nil
 }
 
-func printHintMatches(r *recipe.Recipe, indexes map[string]*hints.Index) {
-	for _, source := range []string{hints.SourceHomebrew, hints.SourceInstallomator, hints.SourceAutoPkg} {
-		token := r.Hint(source)
-		if token == "" {
-			continue
-		}
-		item, ok := indexes[source].Get(token)
-		if !ok {
-			fmt.Printf("hint %-12s %s (not imported)\n", source+":", token)
-			continue
-		}
-		fmt.Printf("hint %-12s %s", source+":", token)
-		if item.Version != "" {
-			fmt.Printf("  version=%s", item.Version)
-		}
-		if item.URL != "" {
-			fmt.Printf("  url=%s", item.URL)
-		}
-		if item.CheckURL != "" {
-			fmt.Printf("  check=%s", item.CheckURL)
-		}
-		fmt.Println()
+func showFamily(family *recipe.Recipe, st *state.File) error {
+	fmt.Printf("id:        %s\n", family.ID)
+	fmt.Printf("name:      %s\n", family.Name)
+	if family.Track.Within != "" {
+		fmt.Printf("track:     %s\n", family.Track.Within)
 	}
+	fmt.Printf("lines:     %s\n", strings.Join(family.Track.Lines, ", "))
+	for _, inst := range family.Expand() {
+		rec, _ := st.Get(inst.ID)
+		fmt.Printf("  %s  %s  %s\n", inst.ID, dash(rec.Version), productState(inst, rec))
+	}
+	return nil
 }
 
 func showHint(cfg config, id string) error {
@@ -322,7 +356,6 @@ func showHint(cfg config, id string) error {
 			fmt.Printf("id:        %s\n", item.ID)
 			fmt.Printf("name:      %s\n", item.Name)
 			fmt.Printf("source:    %s\n", item.Source)
-			fmt.Printf("curation:  catalog\n")
 			if item.Version != "" {
 				fmt.Printf("version:   %s\n", item.Version)
 			}
@@ -347,9 +380,12 @@ func showHint(cfg config, id string) error {
 func cmdCheck(cfg config, args []string) error {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	id := fs.String("id", "", "check only this product")
-	all := fs.Bool("all", false, "check every library product that has a check")
-	if err := fs.Parse(args); err != nil {
+	help, err := parseFlags(fs, args)
+	if err != nil {
 		return err
+	}
+	if help {
+		return nil
 	}
 	lib, err := recipe.LoadLibrary(cfg.library)
 	if err != nil {
@@ -362,42 +398,39 @@ func cmdCheck(cfg config, args []string) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "ID\tPREVIOUS\tCURRENT\tSTATUS")
 	var failed int
-	for _, r := range lib {
-		if *id != "" && r.ID != *id {
-			continue
-		}
-		if *id == "" && !*all && r.Curation != recipe.CurationWanted {
+	for _, r := range recipe.ExpandAll(lib) {
+		if !r.Matches(*id) {
 			continue
 		}
 		if r.Check.Kind == "" {
 			continue
 		}
 		prev, _ := st.Get(r.ID)
-		res, err := check.Run(cfg.client, r)
+		previous := prev.Version
+		res, err := check.RunAt(cfg.client, r, track.Current(r, prev.Version))
 		now := time.Now().UTC()
 		if err != nil {
 			failed++
-			st.Put(r.ID, state.Record{
-				Version:   prev.Version,
-				URL:       prev.URL,
-				CheckedAt: now,
-				Error:     err.Error(),
-			})
+			prev.CheckedAt = now
+			prev.Error = err.Error()
+			st.Put(r.ID, prev)
 			fmt.Fprintf(w, "%s\t%s\t-\terror: %s\n", r.ID, dash(prev.Version), err.Error())
 			continue
 		}
+		applyCheckResult(&prev, res, now)
 		status := "current"
-		if prev.Version == "" {
+		if previous == "" && !res.Held {
 			status = "new"
-		} else if prev.Version != res.Version {
+		} else if res.Held {
+			status = "held"
+			if res.UpstreamVersion != "" {
+				status = "held " + res.UpstreamVersion
+			}
+		} else if previous != res.Version {
 			status = "updated"
 		}
-		st.Put(r.ID, state.Record{
-			Version:   res.Version,
-			URL:       res.URL,
-			CheckedAt: now,
-		})
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", r.ID, dash(prev.Version), res.Version, status)
+		st.Put(r.ID, prev)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", r.ID, dash(previous), dash(prev.Version), status)
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -411,10 +444,158 @@ func cmdCheck(cfg config, args []string) error {
 	return nil
 }
 
+func cmdBuild(cfg config, args []string) error {
+	fs := flag.NewFlagSet("build", flag.ContinueOnError)
+	id := fs.String("id", "", "build only this product")
+	outDir := fs.String("out", "", "output directory for pkg files")
+	forceCheck := fs.Bool("check", false, "run a fresh version check before building")
+	force := fs.Bool("force", false, "rebuild even when the same version is already built")
+	help, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if help {
+		return nil
+	}
+	if *outDir == "" {
+		*outDir = filepath.Join(cfg.home, "pkgs")
+	}
+	crateBin, err := build.FindCrate()
+	if err != nil {
+		return err
+	}
+	lib, err := recipe.LoadLibrary(cfg.library)
+	if err != nil {
+		return err
+	}
+	st, err := state.Load(cfg.home)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tVERSION\tSTATUS\tPKG")
+	var failed int
+	var built int
+	for _, r := range recipe.ExpandAll(lib) {
+		if !r.Matches(*id) {
+			continue
+		}
+		if r.Check.Kind == "" {
+			if *id != "" {
+				return fmt.Errorf("%s has no version check", r.ID)
+			}
+			continue
+		}
+		built++
+		rec, _ := st.Get(r.ID)
+		version, url, rec, err := resolveBuildSource(cfg, r, rec, *forceCheck)
+		if err != nil {
+			failed++
+			rec.BuildError = err.Error()
+			st.Put(r.ID, rec)
+			fmt.Fprintf(w, "%s\t-\terror: %s\t-\n", r.ID, err.Error())
+			continue
+		}
+		if !*force && rec.AlreadyBuilt(version, url) {
+			fmt.Fprintf(w, "%s\t%s\tskipped\t%s\n", r.ID, version, rec.BuiltPath)
+			st.Put(r.ID, rec)
+			continue
+		}
+		res, err := build.Run(crateBin, r, version, url, *outDir)
+		now := time.Now().UTC()
+		if err != nil {
+			failed++
+			rec.BuildError = err.Error()
+			st.Put(r.ID, rec)
+			fmt.Fprintf(w, "%s\t%s\terror: %s\t-\n", r.ID, version, err.Error())
+			continue
+		}
+		rec.Version = version
+		rec.URL = url
+		rec.BuiltVersion = res.Version
+		rec.BuiltURL = res.URL
+		rec.BuiltPath = res.Path
+		rec.BuiltAt = now
+		rec.BuildError = ""
+		st.Put(r.ID, rec)
+		fmt.Fprintf(w, "%s\t%s\tbuilt\t%s\n", r.ID, version, res.Path)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if err := st.Save(cfg.home); err != nil {
+		return err
+	}
+	if *id != "" && built == 0 {
+		for _, r := range recipe.ExpandAll(lib) {
+			if r.Matches(*id) {
+				return fmt.Errorf("%s: no check configured", *id)
+			}
+		}
+		return fmt.Errorf("unknown product %q", *id)
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d build(s) failed", failed)
+	}
+	return nil
+}
+
+func resolveBuildSource(cfg config, r *recipe.Recipe, rec state.Record, forceCheck bool) (string, string, state.Record, error) {
+	if forceCheck || rec.Version == "" || rec.URL == "" {
+		res, err := check.RunAt(cfg.client, r, track.Current(r, rec.Version))
+		now := time.Now().UTC()
+		if err != nil {
+			rec.CheckedAt = now
+			rec.Error = err.Error()
+			return "", "", rec, err
+		}
+		applyCheckResult(&rec, res, now)
+	}
+	if rec.Held {
+		if rec.Version == "" || rec.URL == "" {
+			return "", "", rec, fmt.Errorf("%s: held; upstream %s is outside track %s", r.ID, dash(rec.UpstreamVersion), trackName(r))
+		}
+		if rec.UpstreamVersion != "" && rec.UpstreamVersion != rec.Version && !strings.Contains(rec.URL, rec.Version) {
+			return "", "", rec, fmt.Errorf("%s: held at %s; upstream %s is outside track %s and the download URL is not version-specific", r.ID, rec.Version, rec.UpstreamVersion, trackName(r))
+		}
+	}
+	url := r.ResolveDownload(rec.Version, rec.URL)
+	if url == "" {
+		return "", "", rec, fmt.Errorf("%s: no download URL", r.ID)
+	}
+	return rec.Version, url, rec, nil
+}
+
+func applyCheckResult(rec *state.Record, res check.Result, now time.Time) {
+	rec.CheckedAt = now
+	rec.Error = ""
+	rec.UpstreamVersion = res.UpstreamVersion
+	rec.UpstreamURL = res.UpstreamURL
+	rec.Held = res.Held
+	if res.Version != "" {
+		rec.Version = res.Version
+		rec.URL = res.URL
+	}
+}
+
+func trackName(r *recipe.Recipe) string {
+	if r.Track.Line != "" {
+		return r.Track.Within + " " + r.Track.Line
+	}
+	if r.Track.Within != "" {
+		return r.Track.Within
+	}
+	return "latest"
+}
+
 func cmdHints(cfg config, args []string) error {
 	fs := flag.NewFlagSet("hints", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	help, err := parseFlags(fs, args)
+	if err != nil {
 		return err
+	}
+	if help {
+		return nil
 	}
 	lib, err := recipe.LoadLibrary(cfg.library)
 	if err != nil {
@@ -428,6 +609,15 @@ func cmdHints(cfg config, args []string) error {
 	if err != nil {
 		return err
 	}
+	if hints.Empty(indexes) {
+		if err := importAllHints(cfg); err != nil {
+			return err
+		}
+		indexes, err = hints.LoadAll(cfg.home)
+		if err != nil {
+			return err
+		}
+	}
 	var n int
 	for _, r := range lib {
 		rec, _ := st.Get(r.ID)
@@ -440,6 +630,21 @@ func cmdHints(cfg config, args []string) error {
 		fmt.Println("no hint drift")
 	}
 	return nil
+}
+
+func printEmptyLibrary() {
+	fmt.Println("Library is empty. Add an app with punnet add, or punnet search <name> then punnet add --from-hint <hint>.")
+}
+
+func parseFlags(fs *flag.FlagSet, args []string) (bool, error) {
+	err := fs.Parse(args)
+	if err == nil {
+		return false, nil
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		return true, nil
+	}
+	return false, err
 }
 
 func dash(s string) string {

@@ -4,15 +4,15 @@
   "bundle_id": "com.anthropic.claudefordesktop",
   "team_id": "Q6L2SF6YDW",
   "homepage": "https://claude.com/download",
-  "curation": "wanted",
   "check": {
     "kind": "json",
     "url": "https://downloads.claude.ai/releases/darwin/universal/RELEASES.json",
     "version": "currentRelease",
     "download": "releases.0.updateTo.url"
   },
-  "hints": {
-    "homebrew": "claude",
-    "installomator": "claudedesktop"
+  "download": {
+    "rewrite": [
+      { "from": ".zip", "to": ".pkg" }
+    ]
   }
 }

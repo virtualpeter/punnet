@@ -4,14 +4,9 @@
   "bundle_id": "com.northpolesec.santa",
   "team_id": "ZMCG7MLDV9",
   "homepage": "https://github.com/northpolesec/santa",
-  "curation": "wanted",
   "check": {
     "kind": "github-releases",
     "repo": "northpolesec/santa",
     "asset": "^santa-[0-9.]+\\.dmg$"
-  },
-  "hints": {
-    "homebrew": "santa",
-    "installomator": "santa"
   }
 }

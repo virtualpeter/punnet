@@ -7,6 +7,14 @@ import (
 )
 
 func parseSparkle(data []byte) (Result, error) {
+	items, err := parseSparkleItems(data)
+	if err != nil {
+		return Result{}, err
+	}
+	return items[0], nil
+}
+
+func parseSparkleItems(data []byte) ([]Result, error) {
 	dec := xml.NewDecoder(strings.NewReader(string(data)))
 	var items []Result
 	var cur Result
@@ -63,7 +71,7 @@ func parseSparkle(data []byte) (Result, error) {
 		}
 	}
 	if len(items) == 0 {
-		return Result{}, fmt.Errorf("sparkle appcast has no versioned items")
+		return nil, fmt.Errorf("sparkle appcast has no versioned items")
 	}
-	return items[0], nil
+	return items, nil
 }

@@ -1,0 +1,6 @@
+{
+  "$comment": "Vendor pkg, or a disk image that contains one. crate copies the installer through.",
+  "com.amazon.corretto.{line}": {
+    "app": "{url}"
+  }
+}

@@ -4,7 +4,6 @@
   "bundle_id": "com.microsoft.CompanyPortalMac",
   "team_id": "UBF8T346G9",
   "homepage": "https://learn.microsoft.com/en-us/intune/app-management/deployment/add-company-portal-macos",
-  "curation": "wanted",
   "check": {
     "kind": "xml",
     "url": "https://res.public.onecdn.static.microsoft/mro1cdnstorage/C1297A47-86C4-4C1F-97FA-950631F94777/MacAutoupdate/0409IMCP01.xml",
@@ -16,10 +15,5 @@
     "rewrite": [
       { "from": "-Upgrade", "to": "-Installer" }
     ]
-  },
-  "hints": {
-    "homebrew": "intune-company-portal",
-    "installomator": "microsoftcompanyportal",
-    "autopkg": "com.github.autopkg.download.MSCompanyPortal"
   }
 }

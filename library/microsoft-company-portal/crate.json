@@ -1,6 +1,6 @@
 {
   "$comment": "Vendor pkg from the Microsoft AutoUpdate feed, rewritten from Upgrade to Installer.",
   "com.microsoft.CompanyPortalMac": {
-    "app": "CompanyPortal.pkg"
+    "app": "{url}"
   }
 }
