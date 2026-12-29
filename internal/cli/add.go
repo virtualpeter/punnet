@@ -287,6 +287,7 @@ func cmdSet(cfg config, args []string) error {
 	trackLine := fs.String("track-line", "", "version line to stay on, e.g. 5 or 5.2611")
 	trackLines := fs.String("track-lines", "", "comma-separated lines to maintain together, e.g. 17,21,25")
 	adopt := fs.Bool("adopt", false, "move the tracked line to the latest upstream version")
+	retainN := fs.Int("retain", -1, "local PKG builds to keep; default 3")
 	var rewrites stringList
 	fs.Var(&rewrites, "rewrite", "download rewrite as from=to; repeatable")
 	help, err := parseFlags(fs, reorderFlags(args))
@@ -366,6 +367,9 @@ func cmdSet(cfg config, args []string) error {
 	if *trackLines != "" {
 		r.Track.Lines = parseTrackLines(*trackLines)
 		r.Track.Line = ""
+	}
+	if *retainN >= 0 {
+		r.Retain = *retainN
 	}
 	if *adopt {
 		if len(r.Track.Lines) > 0 {

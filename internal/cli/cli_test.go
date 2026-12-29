@@ -136,6 +136,160 @@ printf 'pkg' > "$out"
 	if !strings.Contains(force, "built") {
 		t.Fatalf("expected force rebuild:\n%s", force)
 	}
+	if _, err := os.Stat(filepath.Join(home, "pkgs", "demo-1.2.3.json")); err != nil {
+		t.Fatalf("missing sidecar: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "history", "demo.json")); err != nil {
+		t.Fatalf("missing history: %v", err)
+	}
+}
+
+func TestHistoryKeepsFirstSeenAndPublished(t *testing.T) {
+	home := t.TempDir()
+	lib := t.TempDir()
+	product := filepath.Join(lib, "santa")
+	if err := os.Mkdir(product, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`[
+  {"tag_name":"2026.11","name":"2026.11","draft":false,"prerelease":false,"published_at":"2026-11-20T12:00:00Z","assets":[{"name":"santa-2026.11.dmg","browser_download_url":"https://example.com/santa-2026.11.dmg"}]}
+]`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(body)
+	}))
+	defer srv.Close()
+	recipeJSON := `{
+  "id": "santa",
+  "name": "Santa",
+  "check": {
+    "kind": "github-releases",
+    "repo": "northpolesec/santa",
+    "asset": "^santa-[0-9.]+\\.dmg$"
+  }
+}`
+	if err := os.WriteFile(filepath.Join(product, "recipe.json"), []byte(recipeJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PUNNET_HOME", home)
+	t.Setenv("PUNNET_LIBRARY", lib)
+	t.Setenv("PUNNET_GITHUB_API", srv.URL)
+	if err := Run([]string{"check", "--id", "santa"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(filepath.Join(home, "history", "santa.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"check", "--id", "santa"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	histOut := capture(t, func() {
+		if err := Run([]string{"history", "santa"}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(histOut, "2026.11") || !strings.Contains(histOut, "2026-11-20T12:00:00Z") {
+		t.Fatalf("history output:\n%s", histOut)
+	}
+	second, err := os.ReadFile(filepath.Join(home, "history", "santa.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(second), `"version": "2026.11"`) != 1 {
+		t.Fatalf("duplicate version rows:\n%s", second)
+	}
+	if !strings.Contains(string(first), `"first_seen_at"`) || !strings.Contains(string(second), `"first_seen_at"`) {
+		t.Fatalf("missing first_seen:\n%s", second)
+	}
+}
+
+func TestPruneKeepsHistoryAfterCleanup(t *testing.T) {
+	home := t.TempDir()
+	lib := t.TempDir()
+	product := filepath.Join(lib, "demo")
+	if err := os.Mkdir(product, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recipeJSON := `{
+  "id": "demo",
+  "name": "Demo",
+  "retain": 1,
+  "check": {
+    "kind": "json",
+    "url": "https://example.com/version.json",
+    "version": "currentRelease"
+  }
+}`
+	if err := os.WriteFile(filepath.Join(product, "recipe.json"), []byte(recipeJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(product, "crate.json"), []byte(`{"com.example.demo":{"app":"{url}"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pkgDir := filepath.Join(home, "pkgs")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"1.0.0", "1.1.0"} {
+		pkg := filepath.Join(pkgDir, "demo-"+version+".pkg")
+		if err := os.WriteFile(pkg, []byte(version), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PUNNET_HOME", home)
+	t.Setenv("PUNNET_LIBRARY", lib)
+	if err := Run([]string{"inspect", "--id", "demo"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	out := capture(t, func() {
+		if err := Run([]string{"prune", "--id", "demo"}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "demo") {
+		t.Fatalf("prune output:\n%s", out)
+	}
+	left, err := filepath.Glob(filepath.Join(pkgDir, "demo-*.pkg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 {
+		t.Fatalf("kept %v", left)
+	}
+	histOut := capture(t, func() {
+		if err := Run([]string{"history", "demo"}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(histOut, "1.0.0") || !strings.Contains(histOut, "1.1.0") {
+		t.Fatalf("history lost pruned version:\n%s", histOut)
+	}
+}
+
+func TestSetRetain(t *testing.T) {
+	home := t.TempDir()
+	lib := t.TempDir()
+	t.Setenv("PUNNET_HOME", home)
+	t.Setenv("PUNNET_LIBRARY", lib)
+	if err := Run([]string{
+		"add", "demo",
+		"--name", "Demo",
+		"--check", "github-releases",
+		"--repo", "example/demo",
+		"--asset", `\.dmg$`,
+	}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"set", "demo", "--retain", "2"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := recipe.Load(filepath.Join(lib, "demo", "recipe.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Retain != 2 {
+		t.Fatalf("retain %d", r.Retain)
+	}
 }
 
 func TestTrackMajorHoldsAndAdopts(t *testing.T) {

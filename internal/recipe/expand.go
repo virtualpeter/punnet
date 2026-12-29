@@ -38,6 +38,7 @@ func (r *Recipe) ForLine(line string) *Recipe {
 	cp.Check.Asset = renderLine(r.Check.Asset, line)
 	cp.Check.Version = renderLine(r.Check.Version, line)
 	cp.Check.Download = renderLine(r.Check.Download, line)
+	cp.Check.Published = renderLine(r.Check.Published, line)
 	cp.Download.URL = renderLine(r.Download.URL, line)
 	return &cp
 }

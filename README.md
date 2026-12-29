@@ -25,6 +25,10 @@ punnet check
 punnet check --id santa
 punnet build
 punnet build --id santa
+punnet history santa
+punnet inspect --id santa
+punnet prune --id santa
+punnet set google-chrome --retain 2
 
 punnet add santa --name Santa --check github-releases --repo northpolesec/santa --asset '^santa-[0-9.]+\\.dmg$' --bundle-id com.northpolesec.santa
 punnet set santa --app-name Santa.app
@@ -47,7 +51,13 @@ punnet add amazon-corretto --track-lines 17,21,25
 
 `punnet check` polls every library app and stores the last seen version in `PUNNET_HOME`. `punnet check --id <id>` checks one app.
 
-`punnet build` builds every library app. `punnet build --id <id>` builds one. PKG files are written to `$PUNNET_HOME/pkgs` unless `--out` is set. `--check` forces a fresh version check first. `--force` rebuilds even when the same version is already built.
+`punnet build` builds every library app. `punnet build --id <id>` builds one. PKG files are written to `$PUNNET_HOME/pkgs` unless `--out` is set. `--check` forces a fresh version check first. `--force` rebuilds even when the same version is already built. After a successful build, punnet writes a sidecar manifest next to the PKG, inspects the local file, and keeps the last N builds for that product ID.
+
+`punnet history` lists observed versions, when they were first seen, vendor publish time when the feed provides it, download URL, whether the PKG was a vendor installer or a crate rebuild, and whether the file is still local. `punnet history santa` shows one product. `punnet show santa` includes a short history tail.
+
+`punnet inspect` rechecks kept PKGs: SHA-256, and on macOS `pkgutil --check-signature` for signer, team ID, and certificate expiry. Crate rebuilds are unsigned today. Vendor passthrough PKGs usually keep the vendor signature.
+
+`punnet prune` applies retention without building. The default is to keep the last 3 PKG+manifest pairs per product ID. `retain` on a recipe overrides that, and `punnet set <id> --retain N` writes it. Tracked lines such as `amazon-corretto-17` each keep their own last N. History files keep hash, size, origin, and signature stats after a PKG is tidied.
 
 GitHub release checks use `PUNNET_GITHUB_TOKEN` or `GITHUB_TOKEN` when set.
 
@@ -102,13 +112,18 @@ Some products, such as Amazon Corretto, keep several majors in service at once. 
 
 By default punnet reads `./library` when that directory exists, otherwise `library` beside the `punnet` binary. Point at another recipe tree, including a separate library repo, with `PUNNET_LIBRARY`.
 
-Last seen versions, hint indexes, and built PKGs stay out of the library:
+Last seen versions, hint indexes, history, and built PKGs stay out of the library:
 
 ```
 ~/.local/share/punnet/state.json
 ~/.local/share/punnet/hints/
+~/.local/share/punnet/history/
 ~/.local/share/punnet/pkgs/
+~/.local/share/punnet/pkgs/santa-2026.11.pkg
+~/.local/share/punnet/pkgs/santa-2026.11.json
 ```
+
+`state.json` is the current watch snapshot. `history/<id>.json` is the durable timeline for one product ID. Each PKG can have a sidecar manifest with origin, hash, size, inspect results, and a reserved `scan` object for later enterprise checks.
 
 Override that directory with `PUNNET_HOME`.
 
@@ -118,7 +133,7 @@ Company Portal is watched from Microsoft AutoUpdate XML, which is the vendor fee
 
 ## Later
 
-Dashboard and JCDS upload through buddy come after this build slice.
+Dashboard history charts, virus scanning, and JCDS upload through buddy come after this slice.
 
 ## License
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"punnet/internal/fetch"
 	"punnet/internal/recipe"
@@ -39,12 +40,16 @@ func TestJSONChrome(t *testing.T) {
 		},
 		Download: recipe.Download{URL: "https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg"},
 	}
+	r.Check.Published = "releases.0.serving.startTime"
 	res, err := Run(fetch.New(), r)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Version != "159.0.8154.113" {
 		t.Fatalf("version %q", res.Version)
+	}
+	if res.PublishedAt.UTC().Format("2006-01-02T15:04:05Z") != "2026-12-21T18:42:16Z" {
+		t.Fatalf("published %s", res.PublishedAt)
 	}
 }
 
@@ -120,6 +125,9 @@ func TestSparkle(t *testing.T) {
 	if res.URL != "https://example.com/App-2.4.1.dmg" {
 		t.Fatalf("url %q", res.URL)
 	}
+	if res.PublishedAt.UTC().Format(time.RFC3339) != "2024-10-09T14:00:00Z" {
+		t.Fatalf("published %s", res.PublishedAt)
+	}
 }
 
 func TestGitHubReleases(t *testing.T) {
@@ -151,6 +159,9 @@ func TestGitHubReleases(t *testing.T) {
 	}
 	if res.URL != "https://example.com/santa-2026.11.dmg" {
 		t.Fatalf("url %q", res.URL)
+	}
+	if res.PublishedAt.UTC().Format(time.RFC3339) != "2026-11-20T12:00:00Z" {
+		t.Fatalf("published %s", res.PublishedAt)
 	}
 }
 

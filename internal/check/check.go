@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"punnet/internal/fetch"
 	"punnet/internal/recipe"
@@ -20,14 +21,16 @@ type Result struct {
 	UpstreamVersion string
 	UpstreamURL     string
 	Held            bool
+	PublishedAt     time.Time
 }
 
 type githubRelease struct {
-	TagName    string        `json:"tag_name"`
-	Name       string        `json:"name"`
-	Draft      bool          `json:"draft"`
-	Prerelease bool          `json:"prerelease"`
-	Assets     []githubAsset `json:"assets"`
+	TagName     string        `json:"tag_name"`
+	Name        string        `json:"name"`
+	Draft       bool          `json:"draft"`
+	Prerelease  bool          `json:"prerelease"`
+	PublishedAt string        `json:"published_at"`
+	Assets      []githubAsset `json:"assets"`
 }
 
 type githubAsset struct {
@@ -65,6 +68,7 @@ func RunAt(client *fetch.Client, r *recipe.Recipe, current string) (Result, erro
 		URL:             latest.URL,
 		UpstreamVersion: latest.Version,
 		UpstreamURL:     latest.URL,
+		PublishedAt:     latest.PublishedAt,
 	}
 	if !r.Track.Active() {
 		return out, nil
@@ -83,6 +87,7 @@ func RunAt(client *fetch.Client, r *recipe.Recipe, current string) (Result, erro
 		}
 		out.Version = cand.Version
 		out.URL = cand.URL
+		out.PublishedAt = cand.PublishedAt
 		return out, nil
 	}
 	out.Version = ""
@@ -173,7 +178,7 @@ func listGitHub(client *fetch.Client, r *recipe.Recipe) ([]Result, error) {
 		} else if len(rel.Assets) > 0 {
 			download = rel.Assets[0].BrowserDownloadURL
 		}
-		out = append(out, Result{Version: version, URL: download})
+		out = append(out, Result{Version: version, URL: download, PublishedAt: parsePublished(rel.PublishedAt)})
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no matching GitHub release for %s", repo)
@@ -222,7 +227,7 @@ func listJSON(client *fetch.Client, r *recipe.Recipe) ([]Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	latest, err := jsonResult(body, r, r.Check.Version, r.Check.Download)
+	latest, err := jsonResult(body, r, r.Check.Version, r.Check.Download, r.Check.Published)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +244,7 @@ func listJSON(client *fetch.Client, r *recipe.Recipe) ([]Result, error) {
 	return out, nil
 }
 
-func jsonResult(body []byte, r *recipe.Recipe, versionPath, downloadPath string) (Result, error) {
+func jsonResult(body []byte, r *recipe.Recipe, versionPath, downloadPath, publishedPath string) (Result, error) {
 	version, err := lookupJSON(body, versionPath)
 	if err != nil {
 		return Result{}, err
@@ -257,7 +262,13 @@ func jsonResult(body []byte, r *recipe.Recipe, versionPath, downloadPath string)
 			return Result{}, err
 		}
 	}
-	return Result{Version: version, URL: download}, nil
+	published := time.Time{}
+	if publishedPath != "" {
+		if raw, err := lookupJSON(body, publishedPath); err == nil {
+			published = parsePublished(raw)
+		}
+	}
+	return Result{Version: version, URL: download, PublishedAt: published}, nil
 }
 
 func scanJSONArray(body []byte, r *recipe.Recipe) []Result {
@@ -266,6 +277,7 @@ func scanJSONArray(body []byte, r *recipe.Recipe) []Result {
 		return nil
 	}
 	downloadPrefix, _, downloadSuffix, downloadIndexed := splitIndexedPath(r.Check.Download)
+	publishedPrefix, _, publishedSuffix, publishedIndexed := splitIndexedPath(r.Check.Published)
 	var out []Result
 	for i := 0; i < 100; i++ {
 		versionPath := joinIndexedPath(prefix, i, suffix)
@@ -273,7 +285,11 @@ func scanJSONArray(body []byte, r *recipe.Recipe) []Result {
 		if downloadIndexed && downloadPrefix == prefix {
 			downloadPath = joinIndexedPath(downloadPrefix, i, downloadSuffix)
 		}
-		cand, err := jsonResult(body, r, versionPath, downloadPath)
+		publishedPath := r.Check.Published
+		if publishedIndexed && publishedPrefix == prefix {
+			publishedPath = joinIndexedPath(publishedPrefix, i, publishedSuffix)
+		}
+		cand, err := jsonResult(body, r, versionPath, downloadPath, publishedPath)
 		if err != nil {
 			break
 		}
@@ -362,7 +378,36 @@ func checkXML(client *fetch.Client, r *recipe.Recipe) (Result, error) {
 			}
 		}
 	}
-	return Result{Version: version, URL: download}, nil
+	published := time.Time{}
+	if r.Check.Published != "" {
+		if publishedVal, ok := dict[r.Check.Published]; ok {
+			published = parsePublished(publishedVal.Text)
+		}
+	}
+	return Result{Version: version, URL: download, PublishedAt: published}, nil
+}
+
+func parsePublished(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		time.RFC1123Z,
+		time.RFC1123,
+		"Mon, 2 Jan 2006 15:04:05 -0700",
+		"Mon, 2 Jan 2006 15:04:05 MST",
+		"2006-01-02 15:04:05 -0700",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if ts, err := time.Parse(layout, raw); err == nil {
+			return ts.UTC()
+		}
+	}
+	return time.Time{}
 }
 
 func checkHTTP(client *fetch.Client, r *recipe.Recipe) (Result, error) {

@@ -8,7 +8,8 @@
     "kind": "json",
     "url": "https://downloads.claude.ai/releases/darwin/universal/RELEASES.json",
     "version": "currentRelease",
-    "download": "releases.0.updateTo.url"
+    "download": "releases.0.updateTo.url",
+    "published": "releases.0.updateTo.pub_date"
   },
   "download": {
     "rewrite": [

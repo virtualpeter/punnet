@@ -18,6 +18,7 @@ func parseSparkleItems(data []byte) ([]Result, error) {
 	dec := xml.NewDecoder(strings.NewReader(string(data)))
 	var items []Result
 	var cur Result
+	var publishedRaw string
 	var inItem bool
 	var textTarget *string
 	for {
@@ -31,6 +32,7 @@ func parseSparkleItems(data []byte) ([]Result, error) {
 			case "item":
 				inItem = true
 				cur = Result{}
+				publishedRaw = ""
 			case "enclosure":
 				if !inItem {
 					continue
@@ -55,6 +57,10 @@ func parseSparkleItems(data []byte) ([]Result, error) {
 				if inItem && cur.Version == "" {
 					textTarget = &cur.Version
 				}
+			case "pubDate":
+				if inItem {
+					textTarget = &publishedRaw
+				}
 			}
 		case xml.CharData:
 			if textTarget != nil {
@@ -64,6 +70,7 @@ func parseSparkleItems(data []byte) ([]Result, error) {
 			textTarget = nil
 			if t.Name.Local == "item" && inItem {
 				if cur.Version != "" {
+					cur.PublishedAt = parsePublished(publishedRaw)
 					items = append(items, cur)
 				}
 				inItem = false

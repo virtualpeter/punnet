@@ -24,6 +24,7 @@ type Recipe struct {
 	Download Download          `json:"download,omitempty"`
 	Track    Track             `json:"track,omitempty"`
 	Hints    map[string]string `json:"hints,omitempty"`
+	Retain   int               `json:"retain,omitempty"`
 	Dir      string            `json:"-"`
 	Parent   string            `json:"-"`
 }
@@ -47,6 +48,7 @@ type Check struct {
 	DownloadKey       string `json:"download_key,omitempty"`
 	VersionRegex      string `json:"version_regex,omitempty"`
 	DownloadRegex     string `json:"download_regex,omitempty"`
+	Published         string `json:"published,omitempty"`
 	IncludePrerelease bool   `json:"include_prereleases,omitempty"`
 }
 
@@ -168,6 +170,9 @@ func (r *Recipe) Validate() error {
 			return fmt.Errorf("duplicate track line %q", line)
 		}
 		seen[line] = true
+	}
+	if r.Retain < 0 {
+		return fmt.Errorf("retain must be at least 1, or omitted for the default of 3")
 	}
 	return nil
 }

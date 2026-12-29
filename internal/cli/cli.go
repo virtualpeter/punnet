@@ -5,18 +5,20 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"punnet/internal/artifact"
 	"punnet/internal/build"
 	"punnet/internal/check"
 	"punnet/internal/drift"
 	"punnet/internal/fetch"
 	"punnet/internal/hints"
+	"punnet/internal/history"
 	"punnet/internal/paths"
 	"punnet/internal/recipe"
+	"punnet/internal/retain"
 	"punnet/internal/state"
 	"punnet/internal/track"
 )
@@ -66,6 +68,12 @@ func Run(args []string, version string) error {
 		return cmdCheck(cfg, rest)
 	case "build":
 		return cmdBuild(cfg, rest)
+	case "history":
+		return cmdHistory(cfg, rest)
+	case "inspect":
+		return cmdInspect(cfg, rest)
+	case "prune":
+		return cmdPrune(cfg, rest)
 	case "hints":
 		return cmdHints(cfg, rest)
 	default:
@@ -86,6 +94,9 @@ Commands:
   show      Show one library app
   check     Poll library apps for new upstream versions
   build     Build library apps, or one app with --id
+  history   Show version and build history
+  inspect   Check local PKG hashes and signatures
+  prune     Keep the last N local PKGs and tidy older files
   hints     Optional: compare library apps with community catalogs
   version   Print the punnet version
 
@@ -93,6 +104,9 @@ See the apps you care about:
   punnet status
   punnet check --id santa
   punnet build --id santa
+  punnet history santa
+  punnet inspect --id santa
+  punnet prune --id santa
 
 Add a GitHub product:
   punnet add santa --name Santa --check github-releases --repo northpolesec/santa --asset '^santa-[0-9.]+\\.dmg$' --bundle-id com.northpolesec.santa
@@ -105,6 +119,7 @@ Change an app already in the library:
   punnet set microsoft-company-portal --track major
   punnet set microsoft-company-portal --adopt
   punnet set amazon-corretto --track major --track-lines 17,21,25
+  punnet set google-chrome --retain 2
 
 Find hints, then add one:
   punnet search santa
@@ -329,7 +344,10 @@ func cmdShow(cfg config, args []string) error {
 	if rec.BuildError != "" {
 		fmt.Printf("build err: %s\n", rec.BuildError)
 	}
-	return nil
+	if err := backfillProduct(cfg, found, rec, defaultPkgDir(cfg), []string{found.ID}); err != nil {
+		return err
+	}
+	return printHistoryTail(cfg.home, found.ID, 3)
 }
 
 func showFamily(family *recipe.Recipe, st *state.File) error {
@@ -418,6 +436,9 @@ func cmdCheck(cfg config, args []string) error {
 			continue
 		}
 		applyCheckResult(&prev, res, now)
+		if err := recordCheckHistory(cfg.home, r, res, now); err != nil {
+			return err
+		}
 		status := "current"
 		if previous == "" && !res.Held {
 			status = "new"
@@ -458,7 +479,7 @@ func cmdBuild(cfg config, args []string) error {
 		return nil
 	}
 	if *outDir == "" {
-		*outDir = filepath.Join(cfg.home, "pkgs")
+		*outDir = defaultPkgDir(cfg)
 	}
 	crateBin, err := build.FindCrate()
 	if err != nil {
@@ -476,6 +497,7 @@ func cmdBuild(cfg config, args []string) error {
 	fmt.Fprintln(w, "ID\tVERSION\tSTATUS\tPKG")
 	var failed int
 	var built int
+	ids := productIDs(lib)
 	for _, r := range recipe.ExpandAll(lib) {
 		if !r.Matches(*id) {
 			continue
@@ -497,6 +519,9 @@ func cmdBuild(cfg config, args []string) error {
 			continue
 		}
 		if !*force && rec.AlreadyBuilt(version, url) {
+			if err := backfillProduct(cfg, r, rec, *outDir, ids); err != nil {
+				return err
+			}
 			fmt.Fprintf(w, "%s\t%s\tskipped\t%s\n", r.ID, version, rec.BuiltPath)
 			st.Put(r.ID, rec)
 			continue
@@ -517,6 +542,20 @@ func cmdBuild(cfg config, args []string) error {
 		rec.BuiltPath = res.Path
 		rec.BuiltAt = now
 		rec.BuildError = ""
+		if err := captureBuild(cfg.home, r, version, url, res.Path, now); err != nil {
+			failed++
+			rec.BuildError = err.Error()
+			st.Put(r.ID, rec)
+			fmt.Fprintf(w, "%s\t%s\terror: %s\t-\n", r.ID, version, err.Error())
+			continue
+		}
+		if _, err := pruneProduct(cfg, r, *outDir, ids); err != nil {
+			failed++
+			rec.BuildError = err.Error()
+			st.Put(r.ID, rec)
+			fmt.Fprintf(w, "%s\t%s\terror: %s\t-\n", r.ID, version, err.Error())
+			continue
+		}
 		st.Put(r.ID, rec)
 		fmt.Fprintf(w, "%s\t%s\tbuilt\t%s\n", r.ID, version, res.Path)
 	}
@@ -550,6 +589,9 @@ func resolveBuildSource(cfg config, r *recipe.Recipe, rec state.Record, forceChe
 			return "", "", rec, err
 		}
 		applyCheckResult(&rec, res, now)
+		if err := recordCheckHistory(cfg.home, r, res, now); err != nil {
+			return "", "", rec, err
+		}
 	}
 	if rec.Held {
 		if rec.Version == "" || rec.URL == "" {
@@ -586,6 +628,223 @@ func trackName(r *recipe.Recipe) string {
 		return r.Track.Within
 	}
 	return "latest"
+}
+
+func cmdHistory(cfg config, args []string) error {
+	fs := flag.NewFlagSet("history", flag.ContinueOnError)
+	help, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if help {
+		return nil
+	}
+	lib, err := recipe.LoadLibrary(cfg.library)
+	if err != nil {
+		return err
+	}
+	if err := backfillLibrary(cfg, lib, defaultPkgDir(cfg)); err != nil {
+		return err
+	}
+	id := ""
+	if fs.NArg() > 1 {
+		return fmt.Errorf("usage: punnet history [id]")
+	}
+	if fs.NArg() == 1 {
+		id = fs.Arg(0)
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tVERSION\tFIRST_SEEN\tPUBLISHED\tORIGIN\tSIGNED\tLOCAL\tURL")
+	var matched int
+	for _, r := range recipe.ExpandAll(lib) {
+		if !r.Matches(id) {
+			continue
+		}
+		matched++
+		hist, err := history.Load(cfg.home, r.ID)
+		if err != nil {
+			return err
+		}
+		for _, v := range hist.LatestFirst() {
+			origin, signed, local := "-", "-", "no"
+			if b, ok := v.CurrentBuild(); ok {
+				origin = dash(b.Origin)
+				signed = signedLabel(b.Inspect)
+				if b.Path != "" {
+					if _, err := os.Stat(b.Path); err == nil {
+						local = "yes"
+					}
+				}
+			} else if len(v.Builds) > 0 {
+				b := v.Builds[len(v.Builds)-1]
+				origin = dash(b.Origin)
+				signed = signedLabel(b.Inspect)
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+				r.ID, v.Version, stamp(v.FirstSeenAt), stamp(v.PublishedAt), origin, signed, local, dash(v.URL))
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if id != "" && matched == 0 {
+		return fmt.Errorf("unknown product %q", id)
+	}
+	return nil
+}
+
+func cmdInspect(cfg config, args []string) error {
+	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
+	id := fs.String("id", "", "inspect only this product")
+	help, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if help {
+		return nil
+	}
+	lib, err := recipe.LoadLibrary(cfg.library)
+	if err != nil {
+		return err
+	}
+	pkgDir := defaultPkgDir(cfg)
+	if err := backfillLibrary(cfg, lib, pkgDir); err != nil {
+		return err
+	}
+	ids := productIDs(lib)
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tVERSION\tORIGIN\tSIGNED\tSHA256\tPKG")
+	var matched int
+	for _, r := range recipe.ExpandAll(lib) {
+		if !r.Matches(*id) {
+			continue
+		}
+		matched++
+		paths, err := artifact.List(pkgDir, r.ID, ids)
+		if err != nil {
+			return err
+		}
+		for _, path := range paths {
+			if err := inspectPkg(cfg.home, r, path); err != nil {
+				return err
+			}
+			man, err := artifact.Load(path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, man.Version, dash(man.Origin), signedLabel(man.Inspect), shortHash(man.SHA256), path)
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if *id != "" && matched == 0 {
+		return fmt.Errorf("unknown product %q", *id)
+	}
+	return nil
+}
+
+func cmdPrune(cfg config, args []string) error {
+	fs := flag.NewFlagSet("prune", flag.ContinueOnError)
+	id := fs.String("id", "", "prune only this product")
+	help, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if help {
+		return nil
+	}
+	lib, err := recipe.LoadLibrary(cfg.library)
+	if err != nil {
+		return err
+	}
+	pkgDir := defaultPkgDir(cfg)
+	if err := backfillLibrary(cfg, lib, pkgDir); err != nil {
+		return err
+	}
+	ids := productIDs(lib)
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tKEEP\tREMOVED")
+	var matched int
+	for _, r := range recipe.ExpandAll(lib) {
+		if !r.Matches(*id) {
+			continue
+		}
+		matched++
+		removed, err := pruneProduct(cfg, r, pkgDir, ids)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "%s\t%d\t%d\n", r.ID, retain.Keep(r), len(removed))
+		for _, path := range removed {
+			fmt.Fprintf(w, "%s\t%d\t%s\n", r.ID, retain.Keep(r), path)
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if *id != "" && matched == 0 {
+		return fmt.Errorf("unknown product %q", *id)
+	}
+	return nil
+}
+
+func printHistoryTail(home, id string, n int) error {
+	hist, err := history.Load(home, id)
+	if err != nil {
+		return err
+	}
+	versions := hist.LatestFirst()
+	if len(versions) == 0 {
+		return nil
+	}
+	if n > 0 && len(versions) > n {
+		versions = versions[:n]
+	}
+	fmt.Println("history:")
+	for _, v := range versions {
+		local := "removed"
+		origin := "-"
+		if b, ok := v.CurrentBuild(); ok {
+			local = "local"
+			origin = dash(b.Origin)
+		} else if len(v.Builds) > 0 {
+			origin = dash(v.Builds[len(v.Builds)-1].Origin)
+		} else {
+			local = "unbuilt"
+		}
+		fmt.Printf("  %s  first %s  published %s  %s  %s\n",
+			v.Version, stamp(v.FirstSeenAt), stamp(v.PublishedAt), origin, local)
+	}
+	fmt.Printf("See full history with: punnet history %s\n", id)
+	return nil
+}
+
+func signedLabel(insp history.Inspect) string {
+	if insp.Signed != nil {
+		if *insp.Signed {
+			return "yes"
+		}
+		return "no"
+	}
+	if insp.Status != "" {
+		return insp.Status
+	}
+	return "-"
+}
+
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func shortHash(sum string) string {
+	if len(sum) > 12 {
+		return sum[:12]
+	}
+	return dash(sum)
 }
 
 func cmdHints(cfg config, args []string) error {
