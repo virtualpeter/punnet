@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"punnet/internal/hints"
-	"punnet/internal/recipe"
 )
 
 func (e *Engine) Import(source, from string) (int, error) {
@@ -124,7 +123,7 @@ func (e *Engine) Search(query string, refresh bool) ([]SearchHit, error) {
 		}
 	}
 	matches := hints.Search(indexes, query)
-	lib, _ := recipe.LoadLibrary(e.Library)
+	lib, _ := e.loadLibrary()
 	inLibrary := map[string]bool{}
 	for _, r := range lib {
 		inLibrary[r.ID] = true

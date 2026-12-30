@@ -1,15 +1,20 @@
 package ops
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 
 	"punnet/internal/artifact"
+	"punnet/internal/config"
 	"punnet/internal/fetch"
 	"punnet/internal/homelock"
 	"punnet/internal/recipe"
 )
+
+// ErrLibraryManaged is returned when MDM products freeze library edits.
+var ErrLibraryManaged = errors.New("library is forced by managed preferences " + config.ManagedPrefsDomain)
 
 // Engine runs library operations against one home and library tree.
 type Engine struct {
@@ -52,7 +57,27 @@ func (e *Engine) withLock(fn func() error) error {
 }
 
 func (e *Engine) loadLibrary() ([]*recipe.Recipe, error) {
-	return recipe.LoadLibrary(e.Library)
+	return recipe.LoadActive(e.Library, e.Home)
+}
+
+// Recipes returns the active library, including MDM products when present.
+func (e *Engine) Recipes() ([]*recipe.Recipe, error) {
+	return e.loadLibrary()
+}
+
+func (e *Engine) libraryPath() (string, error) {
+	return recipe.ActiveRoot(e.Library, e.Home)
+}
+
+func (e *Engine) refuseManagedLibrary() error {
+	managed, err := recipe.LibraryManaged()
+	if err != nil {
+		return err
+	}
+	if managed {
+		return ErrLibraryManaged
+	}
+	return nil
 }
 
 func filePrefixes(lib []*recipe.Recipe) []string {

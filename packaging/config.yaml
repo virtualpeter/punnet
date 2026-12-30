@@ -2,7 +2,7 @@ config_file: "/Library/Application Support/punnet/config.yaml"
 config_dir: "/Library/Application Support/punnet/config.d"
 
 server:
-  listen_addr: "127.0.0.1:8080"
+  listen_addr: "0.0.0.0:47932"
   public_url: ""
   insecure_allow_without_auth: false
 

@@ -699,6 +699,69 @@ func TestCLIOverridesHomeAndLibrary(t *testing.T) {
 	}
 }
 
+func TestUserAddAndManagedLibrary(t *testing.T) {
+	home := t.TempDir()
+	lib := t.TempDir()
+	out := capture(t, func() {
+		if err := Run([]string{"--library", lib, "--home", home, "user", "add", "admin", "--password", "secret"}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "created admin admin") {
+		t.Fatalf("user add output:\n%s", out)
+	}
+
+	plistPath := filepath.Join(t.TempDir(), "managed.plist")
+	xml := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>products</key>
+  <dict>
+    <key>santa</key>
+    <dict>
+      <key>name</key>
+      <string>Santa</string>
+      <key>bundle_id</key>
+      <string>com.northpolesec.santa</string>
+      <key>check</key>
+      <dict>
+        <key>kind</key>
+        <string>github-releases</string>
+        <key>repo</key>
+        <string>northpolesec/santa</string>
+        <key>asset</key>
+        <string>^santa-[0-9.]+\.dmg$</string>
+      </dict>
+      <key>crate</key>
+      <dict>
+        <key>com.northpolesec.santa</key>
+        <dict>
+          <key>app</key>
+          <string>{url}</string>
+        </dict>
+      </dict>
+    </dict>
+  </dict>
+</dict>
+</plist>`
+	if err := os.WriteFile(plistPath, []byte(xml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PUNNET_MANAGED_PLIST", plistPath)
+	status := capture(t, func() {
+		if err := Run([]string{"--library", lib, "--home", home, "status"}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(status, "santa") {
+		t.Fatalf("managed status:\n%s", status)
+	}
+	if err := Run([]string{"--library", lib, "--home", home, "add", "demo", "--name", "Demo", "--check", "json", "--url", "https://example.com", "--version-path", "v"}, "test"); err == nil {
+		t.Fatal("expected managed library add to fail")
+	}
+}
+
 func capture(t *testing.T, fn func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()

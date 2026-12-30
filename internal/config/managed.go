@@ -146,7 +146,7 @@ func unwrapManagedPlist(raw map[string]any) map[string]any {
 }
 
 func hasManagedConfigKeys(raw map[string]any) bool {
-	for _, k := range []string{"config_file", "config_dir", "server", "tls", "library", "home", "crate", "github_token", "auth", "schedule"} {
+	for _, k := range []string{"config_file", "config_dir", "server", "tls", "library", "home", "crate", "github_token", "auth", "schedule", "products"} {
 		if _, ok := raw[k]; ok {
 			return true
 		}
@@ -184,6 +184,63 @@ func plistToYAMLValue(v any) any {
 // WriteManagedPlist writes MarshalManagedPlist to path, or stdout when path is empty or "-".
 func WriteManagedPlist(cfg Config, path string) error {
 	data, err := MarshalManagedPlist(cfg)
+	if err != nil {
+		return err
+	}
+	if path == "" || path == "-" {
+		_, err := os.Stdout.Write(data)
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil && filepath.Dir(path) != "." {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}
+
+// LoadManagedProducts returns the products dictionary from managed preferences.
+// ok is true when the products key is present, even if the dictionary is empty.
+func LoadManagedProducts() (map[string]any, bool, error) {
+	overlay, found, err := loadManagedMap()
+	if err != nil || !found {
+		return nil, false, err
+	}
+	raw, ok := overlay["products"]
+	if !ok {
+		return nil, false, nil
+	}
+	m, ok := asMap(raw)
+	if !ok {
+		return nil, true, fmt.Errorf("managed products must be a dictionary")
+	}
+	if m == nil {
+		m = map[string]any{}
+	}
+	return m, true, nil
+}
+
+// MarshalManagedPlistWithProducts encodes cfg and library products as an MDM plist.
+func MarshalManagedPlistWithProducts(cfg Config, products map[string]any) ([]byte, error) {
+	cfg.applyDefaults()
+	raw := configMap(cfg.RedactedSecretsForPlist())
+	if len(products) > 0 {
+		raw["products"] = products
+	}
+	var buf bytes.Buffer
+	enc := plist.NewEncoder(&buf)
+	enc.Indent("  ")
+	if err := enc.Encode(raw); err != nil {
+		return nil, err
+	}
+	out := buf.Bytes()
+	if len(out) > 0 && out[len(out)-1] != '\n' {
+		out = append(out, '\n')
+	}
+	return out, nil
+}
+
+// WriteManagedPlistWithProducts writes MarshalManagedPlistWithProducts to path, or stdout when path is empty or "-".
+func WriteManagedPlistWithProducts(cfg Config, products map[string]any, path string) error {
+	data, err := MarshalManagedPlistWithProducts(cfg, products)
 	if err != nil {
 		return err
 	}

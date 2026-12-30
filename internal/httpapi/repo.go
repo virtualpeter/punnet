@@ -9,7 +9,6 @@ import (
 
 	"punnet/internal/artifact"
 	"punnet/internal/ops"
-	"punnet/internal/recipe"
 	"punnet/internal/state"
 )
 
@@ -121,7 +120,7 @@ func (s *Server) latestPath(id string, sidecar bool) (string, string, error) {
 	}
 	rec, ok := st.Get(id)
 	if !ok || rec.BuiltPath == "" {
-		lib, err := recipe.LoadLibrary(s.engine().Library)
+		lib, err := s.engine().Recipes()
 		if err != nil {
 			return "", "", err
 		}

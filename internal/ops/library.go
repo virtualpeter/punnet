@@ -98,7 +98,11 @@ func (e *Engine) ListLibrary() ([]LibraryItem, error) {
 }
 
 func (e *Engine) GetLibrary(id string) (*LibraryItem, error) {
-	r, err := LoadFamilyRecipe(e.Library, id)
+	root, err := e.libraryPath()
+	if err != nil {
+		return nil, err
+	}
+	r, err := LoadFamilyRecipe(root, id)
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +167,9 @@ func (e *Engine) Add(opts AddOpts) (*recipe.Recipe, error) {
 }
 
 func (e *Engine) addLocked(opts AddOpts) (*recipe.Recipe, error) {
+	if err := e.refuseManagedLibrary(); err != nil {
+		return nil, err
+	}
 	if opts.FromHint != "" {
 		return e.addFromHint(opts.ID, opts.FromHint, opts.AppName, opts.PackageID, opts.Force, opts.Track, opts.TrackLine, opts.TrackLines)
 	}
@@ -338,6 +345,9 @@ func (e *Engine) Set(id string, opts SetOpts) (*recipe.Recipe, error) {
 }
 
 func (e *Engine) setLocked(id string, opts SetOpts) (*recipe.Recipe, error) {
+	if err := e.refuseManagedLibrary(); err != nil {
+		return nil, err
+	}
 	r, err := LoadFamilyRecipe(e.Library, id)
 	if err != nil {
 		return nil, err
@@ -450,6 +460,9 @@ func (e *Engine) setLocked(id string, opts SetOpts) (*recipe.Recipe, error) {
 
 func (e *Engine) Delete(id string) error {
 	return e.withLock(func() error {
+		if err := e.refuseManagedLibrary(); err != nil {
+			return err
+		}
 		r, err := LoadFamilyRecipe(e.Library, id)
 		if err != nil {
 			return err

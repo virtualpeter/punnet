@@ -1,0 +1,74 @@
+#!/bin/bash
+set -euo pipefail
+
+ACCOUNT="_punnet"
+HOME_DIR="/Library/Application Support/punnet"
+LIB_DIR="${HOME_DIR}/library"
+PKG_DIR="${HOME_DIR}/pkgs"
+CONFIG="${HOME_DIR}/config.yaml"
+CONFIG_DIR="${HOME_DIR}/config.d"
+LOG_DIR="/Library/Logs/punnet"
+PLIST="/Library/LaunchDaemons/virtualpete.punnet.cli.plist"
+LABEL="virtualpete.punnet.cli"
+
+id_in_use() {
+	local id="$1"
+	if dscl . -list /Users UniqueID | awk '{print $2}' | grep -qx "$id"; then
+		return 0
+	fi
+	if dscl . -list /Groups PrimaryGroupID | awk '{print $2}' | grep -qx "$id"; then
+		return 0
+	fi
+	return 1
+}
+
+next_id() {
+	local id=400
+	while id_in_use "$id"; do
+		id=$((id + 1))
+	done
+	echo "$id"
+}
+
+if ! dscl . -read "/Groups/${ACCOUNT}" >/dev/null 2>&1; then
+	gid="$(next_id)"
+	dscl . -create "/Groups/${ACCOUNT}"
+	dscl . -create "/Groups/${ACCOUNT}" PrimaryGroupID "$gid"
+	dscl . -create "/Groups/${ACCOUNT}" RealName "Punnet"
+	dscl . -create "/Groups/${ACCOUNT}" Password "*"
+fi
+
+if ! dscl . -read "/Users/${ACCOUNT}" >/dev/null 2>&1; then
+	uid="$(next_id)"
+	gid="$(dscl . -read "/Groups/${ACCOUNT}" PrimaryGroupID | awk '{print $2}')"
+	dscl . -create "/Users/${ACCOUNT}"
+	dscl . -create "/Users/${ACCOUNT}" UniqueID "$uid"
+	dscl . -create "/Users/${ACCOUNT}" PrimaryGroupID "$gid"
+	dscl . -create "/Users/${ACCOUNT}" UserShell "/usr/bin/false"
+	dscl . -create "/Users/${ACCOUNT}" NFSHomeDirectory "$HOME_DIR"
+	dscl . -create "/Users/${ACCOUNT}" RealName "Punnet"
+	dscl . -create "/Users/${ACCOUNT}" Password "*"
+	dscl . -create "/Users/${ACCOUNT}" IsHidden 1
+fi
+
+mkdir -p "$HOME_DIR" "$LIB_DIR" "$PKG_DIR" "$CONFIG_DIR" "$LOG_DIR"
+chown -R "${ACCOUNT}:${ACCOUNT}" "$HOME_DIR" "$LOG_DIR"
+chmod 755 "$HOME_DIR" "$LIB_DIR" "$PKG_DIR" "$LOG_DIR"
+
+if [[ -f "$CONFIG" ]]; then
+	chown root:wheel "$CONFIG"
+	chmod 644 "$CONFIG"
+fi
+if [[ -d "$CONFIG_DIR" ]]; then
+	chown -R root:wheel "$CONFIG_DIR"
+	chmod 755 "$CONFIG_DIR"
+fi
+if [[ -f "$PLIST" ]]; then
+	chown root:wheel "$PLIST"
+	chmod 644 "$PLIST"
+fi
+
+launchctl bootout "system/${LABEL}" >/dev/null 2>&1 || true
+launchctl bootstrap system "$PLIST"
+launchctl enable "system/${LABEL}" >/dev/null 2>&1 || true
+launchctl kickstart -k "system/${LABEL}" >/dev/null 2>&1 || true

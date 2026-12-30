@@ -3,10 +3,12 @@
   "virtualpete.punnet.cli": {
     "binary": "/usr/local/bin/punnet==punnet",
     "file": [
-      "/Library/Application Support/punnet/config.yaml==packaging/config.yaml"
+      "/Library/Application Support/punnet/config.yaml==packaging/config.yaml",
+      "/Library/LaunchDaemons/virtualpete.punnet.cli.plist==packaging/launchd/virtualpete.punnet.cli.plist"
     ],
     "inputdir": [
       "/Library/Application Support/punnet/config.d==packaging/config.d"
-    ]
+    ],
+    "scripts": "packaging/scripts"
   }
 }

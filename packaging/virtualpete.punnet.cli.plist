@@ -17,7 +17,7 @@
 	<key>server</key>
 	<dict>
 		<key>listen_addr</key>
-		<string>127.0.0.1:8080</string>
+		<string>0.0.0.0:47932</string>
 		<key>public_url</key>
 		<string></string>
 		<key>insecure_allow_without_auth</key>

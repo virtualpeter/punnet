@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>virtualpete.punnet.cli</string>
+	<key>UserName</key>
+	<string>_punnet</string>
+	<key>GroupName</key>
+	<string>_punnet</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/punnet</string>
+		<string>--config</string>
+		<string>/Library/Application Support/punnet/config.yaml</string>
+		<string>serve</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Library/Application Support/punnet</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>/Library/Logs/punnet/punnet.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Library/Logs/punnet/punnet.log</string>
+</dict>
+</plist>

@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mattn/go-isatty"
+
 	"punnet/internal/auth"
 	appconfig "punnet/internal/config"
 	"punnet/internal/httpapi"
@@ -23,16 +25,20 @@ func runServe(cliCfg config, version string) error {
 	if err != nil {
 		return err
 	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if cfg.Auth.Enabled {
 		users, err := auth.LoadUsers(cfg.Home)
 		if err != nil {
 			return err
 		}
 		if len(users.Users) == 0 {
-			if err := setupFirstAdmin(cfg.Home); err != nil {
-				return err
+			if stdinIsTerminal() {
+				if err := setupFirstAdmin(cfg.Home); err != nil {
+					return err
+				}
+				return nil
 			}
-			return nil
+			logger.Warn("no admin user yet; create one with punnet user add")
 		}
 		if cfg.Auth.SigningKey == "" {
 			key, err := auth.LoadOrCreateSigningKey(cfg.Home)
@@ -42,7 +48,6 @@ func runServe(cliCfg config, version string) error {
 			cfg.Auth.SigningKey = key
 		}
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	srv, err := httpapi.New(cfg, version, logger)
 	if err != nil {
 		return err
@@ -61,12 +66,12 @@ func runServe(cliCfg config, version string) error {
 	}
 }
 
+func stdinIsTerminal() bool {
+	return isatty.IsTerminal(os.Stdin.Fd())
+}
+
 func setupFirstAdmin(home string) error {
-	fi, err := os.Stdin.Stat()
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&os.ModeCharDevice == 0 {
+	if !stdinIsTerminal() {
 		return fmt.Errorf("no admin user yet; start punnet serve from a terminal to create one")
 	}
 	in := bufio.NewReader(os.Stdin)

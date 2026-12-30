@@ -102,6 +102,8 @@ func Run(args []string, version string) error {
 		return cmdHints(cfg, rest)
 	case "serve":
 		return cmdServe(cfg, rest, version)
+	case "user":
+		return cmdUser(cfg, rest)
 	case "managed-plist":
 		return cmdManagedPlist(cfg, rest)
 	default:
@@ -127,6 +129,7 @@ Commands:
   prune          Keep the last N local PKGs and tidy older files
   hints          Optional: compare library apps with community catalogs
   serve          Run the dashboard, API, and package repo
+  user           Create a dashboard user
   managed-plist  Write the macOS MDM preference-domain plist
   version        Print the punnet version
 
@@ -257,7 +260,7 @@ func cmdStatus(cfg config, args []string) error {
 	if help {
 		return nil
 	}
-	lib, err := recipe.LoadLibrary(cfg.library)
+	lib, err := recipe.LoadActive(cfg.library, cfg.home)
 	if err != nil {
 		if os.IsNotExist(err) {
 			printEmptyLibrary()
@@ -310,7 +313,7 @@ func cmdShow(cfg config, args []string) error {
 		return fmt.Errorf("usage: punnet show <id>")
 	}
 	id := fs.Arg(0)
-	lib, err := recipe.LoadLibrary(cfg.library)
+	lib, err := recipe.LoadActive(cfg.library, cfg.home)
 	if err != nil {
 		return err
 	}
@@ -668,7 +671,7 @@ func cmdHints(cfg config, args []string) error {
 	if help {
 		return nil
 	}
-	lib, err := recipe.LoadLibrary(cfg.library)
+	lib, err := recipe.LoadActive(cfg.library, cfg.home)
 	if err != nil {
 		return err
 	}

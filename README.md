@@ -93,7 +93,39 @@ On macOS, MDM can force the same keys through the application preference domain 
 make managed-plist
 ```
 
-That writes `dist/virtualpete.punnet.cli.plist` for Jamf Application & Custom Settings. `punnet managed-plist` prints the current config as the same plist.
+That writes `dist/virtualpete.punnet.cli.plist` for Jamf Application & Custom Settings. `punnet managed-plist` prints the current config as the same plist, and includes the current library as a `products` dictionary when the library is not empty.
+
+When the managed profile contains `products`, that dictionary is the library. Each key is a product id and holds the same fields as `recipe.json`, plus the matching `crate.json` object. punnet writes those products under the home `library` cache so crate builds can still read `crate.json` from disk. Dashboard and CLI add, set, and delete then refuse library edits. Without `products`, punnet reads the `library` directory from config as usual.
+
+```xml
+<key>products</key>
+<dict>
+  <key>santa</key>
+  <dict>
+    <key>name</key>
+    <string>Santa</string>
+    <key>bundle_id</key>
+    <string>com.northpolesec.santa</string>
+    <key>check</key>
+    <dict>
+      <key>kind</key>
+      <string>github-releases</string>
+      <key>repo</key>
+      <string>northpolesec/santa</string>
+      <key>asset</key>
+      <string>^santa-[0-9.]+\.dmg$</string>
+    </dict>
+    <key>crate</key>
+    <dict>
+      <key>com.northpolesec.santa</key>
+      <dict>
+        <key>app</key>
+        <string>{url}</string>
+      </dict>
+    </dict>
+  </dict>
+</dict>
+```
 
 ## macOS package
 
@@ -102,7 +134,9 @@ make package
 make signed-package
 ```
 
-The package installs `/usr/local/bin/punnet` and the system config under `/Library/Application Support/punnet/`. `make sign`, `make notarize`, and `make staple` follow the same Developer ID flow as crate.
+The package installs `/usr/local/bin/punnet`, the system config under `/Library/Application Support/punnet/`, and a LaunchDaemon at `/Library/LaunchDaemons/virtualpete.punnet.cli.plist`. The packaged config listens on `0.0.0.0:47932` over HTTP with auth enabled. Developer defaults in `config.example.yaml` stay on `127.0.0.1:8080`.
+
+The installer creates a dedicated `_punnet` role account, gives that account the home, library cache, packages, and logs, and leaves the LaunchDaemon plist and packaged `config.yaml` owned by `root:wheel`. The daemon runs `punnet serve` as `_punnet`. Port 47932 is above 1024, so that account can bind it without root. `make sign`, `make notarize`, and `make staple` follow the same Developer ID flow as crate.
 
 ## Server
 
@@ -113,7 +147,7 @@ cp config.example.yaml config.yaml
 punnet serve --config config.yaml
 ```
 
-The first start with auth enabled and no users prompts for an admin username and password, then exits. Start `punnet serve` again and open `http://127.0.0.1:8080/ui/`.
+The first start with auth enabled and no users prompts for an admin username and password, then exits. Start `punnet serve` again and open `http://127.0.0.1:8080/ui/`. A LaunchDaemon has no terminal, so packaged `punnet serve` keeps listening when no users exist. Create the first admin with `punnet user add admin --password '…'`. The packaged daemon serves `http://<host>:47932/ui/`.
 
 Roles are `readonly` and `admin`. Readonly users can view products, history, jobs, config, and the library. Admin users can change config, edit the library, manage users, and run Check and Build.
 
@@ -131,7 +165,7 @@ Versioned PKG URLs send a SHA-256 ETag, `Accept-Ranges: bytes`, and a long cache
 
 ## Library
 
-The library is the source of truth for which apps you track, how to check them, and how crate should package them. Keep that tree in git.
+The library is the source of truth for which apps you track, how to check them, and how crate should package them. Keep that tree in git, or put the same definitions in the MDM `products` dictionary.
 
 ```
 library/google-chrome/recipe.json
@@ -178,7 +212,7 @@ Some products, such as Amazon Corretto, keep several majors in service at once. 
 
 `{line}` is replaced in the check, download, and `crate.json`. `punnet status` then shows `amazon-corretto-17`, `amazon-corretto-21`, and `amazon-corretto-25` as separate packages. `punnet build --id amazon-corretto` builds every listed line.
 
-By default punnet reads `./library` when that directory exists, otherwise `library` beside the `punnet` binary, otherwise the OS library path. Point at another recipe tree, including a separate library repo, with `library` in config, `--library`, or `PUNNET_LIBRARY`.
+By default punnet reads `./library` when that directory exists, otherwise `library` beside the `punnet` binary, otherwise the OS library path. Point at another recipe tree, including a separate library repo, with `library` in config, `--library`, or `PUNNET_LIBRARY`. When MDM `products` are present, that list replaces the library directory.
 
 Last seen versions, hint indexes, history, and built PKGs stay out of the library. On a Mac that already has `~/.local/share/punnet`, that directory stays the home:
 

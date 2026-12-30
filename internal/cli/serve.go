@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	appconfig "punnet/internal/config"
+	"punnet/internal/recipe"
 )
 
 func cmdServe(cfg config, args []string, version string) error {
@@ -38,5 +39,9 @@ func cmdManagedPlist(cfg config, args []string) error {
 	if fs.NArg() == 1 {
 		path = fs.Arg(0)
 	}
-	return appconfig.WriteManagedPlist(cfg.app, path)
+	products, err := recipe.ProductsFromLibrary(cfg.library, cfg.home)
+	if err != nil {
+		return err
+	}
+	return appconfig.WriteManagedPlistWithProducts(cfg.app, products, path)
 }

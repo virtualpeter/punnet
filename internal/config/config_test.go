@@ -135,6 +135,37 @@ func TestManagedPlistRoundTrip(t *testing.T) {
 	}
 }
 
+func TestManagedProductsOnlyUnwrap(t *testing.T) {
+	dir := t.TempDir()
+	plistPath := filepath.Join(dir, "products.plist")
+	xml := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Forced</key><array><dict>
+<key>mcx_preference_settings</key><dict>
+<key>products</key><dict>
+<key>santa</key><dict>
+<key>name</key><string>Santa</string>
+</dict>
+</dict>
+</dict></dict></array>
+</dict></plist>`
+	if err := os.WriteFile(plistPath, []byte(xml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvManagedPlist, plistPath)
+	products, ok, err := LoadManagedProducts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("expected managed products")
+	}
+	if _, exists := products["santa"]; !exists {
+		t.Fatalf("products %#v", products)
+	}
+}
+
 func TestForcedMCXUnwrap(t *testing.T) {
 	dir := t.TempDir()
 	plistPath := filepath.Join(dir, "forced.plist")

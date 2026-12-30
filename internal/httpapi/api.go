@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,16 +36,22 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"products": products,
-		"schedule": s.sched.Snapshot(),
-		"job":      s.jobs.Current(),
+		"products":        products,
+		"schedule":        s.sched.Snapshot(),
+		"job":             s.jobs.Current(),
+		"library_managed": libraryManaged(),
 	})
+}
+
+func libraryManaged() bool {
+	ok, err := recipe.LibraryManaged()
+	return err == nil && ok
 }
 
 func (s *Server) handleProduct(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	eng := s.engine()
-	lib, err := recipe.LoadLibrary(eng.Library)
+	lib, err := eng.Recipes()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -101,12 +108,13 @@ func (s *Server) handleProduct(w http.ResponseWriter, r *http.Request) {
 			Recipe:       found,
 			Record:       rec,
 		},
-		"family":   family,
-		"library":  item,
-		"manifest": man,
-		"history":  hist.LatestFirst(),
-		"packages": packageViews(pkgs),
-		"logs":     logs.LatestFirst(),
+		"family":          family,
+		"library":         item,
+		"manifest":        man,
+		"history":         hist.LatestFirst(),
+		"packages":        packageViews(pkgs),
+		"logs":            logs.LatestFirst(),
+		"library_managed": libraryManaged(),
 	})
 }
 
@@ -285,7 +293,7 @@ func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	rec, err := s.engine().Add(opts)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeLibraryError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, rec)
@@ -310,7 +318,7 @@ func (s *Server) handleLibrarySet(w http.ResponseWriter, r *http.Request) {
 	}
 	rec, err := s.engine().Set(r.PathValue("id"), opts)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeLibraryError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, rec)
@@ -318,10 +326,18 @@ func (s *Server) handleLibrarySet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLibraryDelete(w http.ResponseWriter, r *http.Request) {
 	if err := s.engine().Delete(r.PathValue("id")); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeLibraryError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeLibraryError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	if errors.Is(err, ops.ErrLibraryManaged) {
+		status = http.StatusForbidden
+	}
+	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
@@ -376,6 +392,7 @@ func (s *Server) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 		"config":           redacted,
 		"github_token_set": cfg.GitHubToken != "",
 		"managed":          cfg.Managed(),
+		"library_managed":  libraryManaged(),
 		"managed_domain":   config.ManagedPrefsDomain,
 		"restart_fields":   []string{"server.listen_addr", "tls"},
 		"schedule":         s.sched.Snapshot(),

@@ -158,16 +158,18 @@ function adminButtons(html) { return state.admin ? html : ''; }
 async function renderProducts() {
   const data = await api('/api/status');
   const sched = data.schedule || {};
+  const libraryLocked = !!data.library_managed;
   app.innerHTML = `<div class="card"><div class="row">
       <strong>Schedule</strong>
       <span class="muted">next ${fmt(sched.next_run)} · last ${fmt(sched.last_run)} ${sched.last_error || ''}</span>
       ${adminButtons('<button id="check-all">Check all</button><button id="build-all">Build all</button>')}
     </div></div>
-    ${adminButtons(`<div class="card"><div class="row">
+    ${libraryLocked ? `<div class="card"><p class="muted">Library is forced by managed preferences.</p></div>` : ''}
+    ${!libraryLocked ? adminButtons(`<div class="card"><div class="row">
       <input id="search-q" placeholder="Search hints" style="max-width:16rem">
       <button class="secondary" id="search-btn">Search</button>
       <a href="#/products/new"><button>Add product</button></a>
-    </div><div id="search-hits"></div></div>`)}
+    </div><div id="search-hits"></div></div>`) : ''}
     <div class="card"><table><thead><tr><th>ID</th><th>Name</th><th>Version</th><th>Built</th><th>State</th><th></th></tr></thead><tbody>
     ${(data.products || []).map(p => `<tr>
       <td><a href="#/products/${p.id}">${p.id}</a></td>
@@ -175,7 +177,7 @@ async function renderProducts() {
       <td>${esc(p.version || '-')}</td>
       <td>${esc(p.built_version || '-')}</td>
       <td class="state-${(p.state || '').replace(' ', '')}">${esc(p.state)}</td>
-      <td>${adminButtons(`<button data-check="${p.id}">Check</button> <button data-build="${p.id}">Build</button> <a href="#/products/${encodeURIComponent(p.id)}/edit"><button class="secondary" type="button">Edit</button></a>`)}</td>
+      <td>${adminButtons(`<button data-check="${p.id}">Check</button> <button data-build="${p.id}">Build</button>${libraryLocked ? '' : ` <a href="#/products/${encodeURIComponent(p.id)}/edit"><button class="secondary" type="button">Edit</button></a>`}`)}</td>
     </tr>`).join('')}
     </tbody></table></div>`;
   bindJobs();
@@ -188,9 +190,10 @@ async function renderProduct(id) {
   const p = data.product;
   const man = data.manifest || {};
   const hist = data.history || [];
+  const libraryLocked = !!data.library_managed;
   app.innerHTML = `<div class="card">
       <div class="row"><h2 style="margin:0">${esc(p.name)}</h2><span class="muted">${esc(p.id)}</span>
-      ${adminButtons(`<button data-check="${p.id}">Check</button><button data-build="${p.id}">Build</button><a href="#/products/${encodeURIComponent(p.id)}/edit"><button class="secondary" type="button">Edit</button></a>`)}</div>
+      ${adminButtons(`<button data-check="${p.id}">Check</button><button data-build="${p.id}">Build</button>${libraryLocked ? '' : `<a href="#/products/${encodeURIComponent(p.id)}/edit"><button class="secondary" type="button">Edit</button></a>`}`)}</div>
       <p>State <strong>${esc(p.state)}</strong> · version ${esc(p.version || '-')} · built ${esc(p.built_version || '-')}</p>
       <p class="muted">${esc(p.record && p.record.url || '')}</p>
       <p>Origin ${esc(man.origin || '-')} · SHA-256 ${esc(man.sha256 || '-')} · signed ${esc(signed(man.inspect))}</p>
@@ -248,6 +251,11 @@ async function doSearch() {
 
 async function renderProductEdit(id) {
   const isNew = id === 'new';
+  const cfg = await api('/api/config');
+  if (cfg.library_managed) {
+    app.innerHTML = `<div class="card"><p class="muted">Library is forced by managed preferences ${esc(cfg.managed_domain || '')}.</p><p><a href="#/products">Back</a></p></div>`;
+    return;
+  }
   const item = isNew ? { recipe: { check: {}, download: {}, track: {} }, crate_json: {} } : await api('/api/library/' + encodeURIComponent(id));
   const r = item.recipe || {};
   const c = r.check || {};
