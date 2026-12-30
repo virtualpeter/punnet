@@ -208,6 +208,9 @@ async function renderProduct(id) {
       </tr>`).join('') || '<tr><td colspan="6" class="muted">No local packages.</td></tr>'}
       </tbody></table>
     </div>
+    <div class="card"><h3>Logs</h3>
+      ${(data.logs || []).map(run => `<div class="card"><div class="row"><strong>${esc(run.kind)}</strong> <span class="muted">${esc(run.status)}</span><span class="muted job-times">${esc(jobTimes(run))}</span></div><pre>${esc(run.log || run.error || '')}</pre></div>`).join('') || '<p class="muted">No logs yet.</p>'}
+    </div>
     <div class="card"><h3>History</h3>
       <div class="timeline">${hist.map(v => `<div class="tick"><div class="muted">${fmt(v.first_seen_at)}</div><div><strong>${esc(v.version)}</strong> published ${fmt(v.published_at)} ${(v.builds||[]).map(b => b.removed_at ? 'removed' : 'local').join(', ')}</div></div>`).join('') || '<p class="muted">No history yet.</p>'}</div>
       <table><thead><tr><th>Version</th><th>First seen</th><th>Published</th><th>Origin</th></tr></thead><tbody>
@@ -327,14 +330,30 @@ function watchJobs() {
   jobStream.onmessage = () => {
     const hash = location.hash.replace(/^#\/?/, '') || 'products';
     if (hash === 'jobs' || hash.startsWith('jobs/')) renderJobs().catch(() => {});
+    if (hash.startsWith('products/') && hash.split('/').length === 2) renderProduct(hash.split('/')[1]).catch(() => {});
   };
+}
+
+function jobActive(j) { return j.status === 'queued' || j.status === 'running'; }
+
+function renderJobCard(j, byId, nested) {
+  const kids = (j.children || []).map(id => byId[id]).filter(Boolean);
+  const log = kids.length ? (j.log || j.error || '') : (j.log || j.error || '');
+  return `<div class="card"${nested ? ' style="margin:0.6rem 0 0 1rem"' : ''}><div class="row"><strong>${esc(j.kind)}</strong> ${esc(j.product || 'all')} <span class="muted">${esc(j.status)}</span><span class="muted job-times">${esc(jobTimes(j))}</span></div>${kids.length ? kids.map(child => renderJobCard(child, byId, true)).join('') : `<pre>${esc(log)}</pre>`}</div>`;
 }
 
 async function renderJobs() {
   watchJobs();
   const data = await api('/api/jobs');
+  const jobs = data.jobs || [];
+  const byId = {};
+  jobs.forEach(j => { byId[j.id] = j; });
+  const top = jobs.filter(j => !j.parent);
+  const active = top.filter(jobActive);
+  const recent = top.filter(j => !jobActive(j));
+  const section = (title, list) => `<h3>${title}</h3>` + (list.map(j => renderJobCard(j, byId, false)).join('') || `<p class="muted">None.</p>`);
   app.innerHTML = `<div class="card"><h2>Jobs</h2>
-    ${(data.jobs || []).map(j => `<div class="card"><div class="row"><strong>${esc(j.kind)}</strong> ${esc(j.product || 'all')} <span class="muted">${esc(j.status)}</span><span class="muted job-times">${esc(jobTimes(j))}</span></div><pre>${esc(j.log || j.error || '')}</pre></div>`).join('') || '<p class="muted">No jobs yet.</p>'}
+    ${jobs.length ? section('Queue', active) + section('History', recent) : '<p class="muted">No jobs yet.</p>'}
   </div>`;
 }
 

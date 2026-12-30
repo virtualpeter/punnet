@@ -368,27 +368,17 @@ func (e *Engine) Inspect(id string) ([]InspectRow, error) {
 				continue
 			}
 			matched++
-			paths, err := artifact.List(pkgDir, r, stems)
+			start := e.beginProductLog(r.ID, "inspect")
+			rows, err := e.inspectRecipeLocked(r, pkgDir, stems)
 			if err != nil {
+				e.finishProductLog(r.ID, "inspect", "error", err.Error(), start)
 				return err
 			}
-			for _, path := range paths {
-				if err := e.inspectPkg(r, path); err != nil {
-					return err
-				}
-				man, err := artifact.Load(path)
-				if err != nil {
-					return err
-				}
-				out = append(out, InspectRow{
-					ID:      r.ID,
-					Version: man.Version,
-					Origin:  man.Origin,
-					Signed:  SignedLabel(man.Inspect),
-					SHA256:  man.SHA256,
-					Path:    path,
-				})
+			for _, row := range rows {
+				e.appendProductLog(r.ID, "inspect", fmt.Sprintf("%s %s %s\n", row.ID, row.Version, row.SHA256))
 			}
+			e.finishProductLog(r.ID, "inspect", "ok", "", start)
+			out = append(out, rows...)
 		}
 		if id != "" && matched == 0 {
 			return fmt.Errorf("unknown product %q", id)
@@ -396,6 +386,70 @@ func (e *Engine) Inspect(id string) ([]InspectRow, error) {
 		return nil
 	})
 	return out, err
+}
+
+// InspectProduct inspects local PKGs for one expanded product ID.
+func (e *Engine) InspectProduct(id string) ([]InspectRow, error) {
+	r, lib, err := e.findExpanded(id)
+	if err != nil {
+		return nil, err
+	}
+	start := e.beginProductLog(r.ID, "inspect")
+	var rows []InspectRow
+	err = e.withLock(func() error {
+		pkgDir := e.PkgDir()
+		st, loadErr := state.Load(e.Home)
+		if loadErr != nil {
+			return loadErr
+		}
+		rec, _ := st.Get(r.ID)
+		if _, backfillErr := e.BackfillProduct(r, rec, pkgDir, filePrefixes(lib)); backfillErr != nil {
+			return backfillErr
+		}
+		var inspectErr error
+		rows, inspectErr = e.inspectRecipeLocked(r, pkgDir, filePrefixes(lib))
+		return inspectErr
+	})
+	if err != nil {
+		e.appendProductLog(r.ID, "inspect", err.Error()+"\n")
+		e.finishProductLog(r.ID, "inspect", "error", err.Error(), start)
+		return rows, err
+	}
+	for _, row := range rows {
+		line := fmt.Sprintf("%s %s %s\n", row.ID, row.Version, row.SHA256)
+		e.appendProductLog(r.ID, "inspect", line)
+		if e.Log != nil {
+			_, _ = e.log().Write([]byte(line))
+		}
+	}
+	e.finishProductLog(r.ID, "inspect", "ok", "", start)
+	return rows, nil
+}
+
+func (e *Engine) inspectRecipeLocked(r *recipe.Recipe, pkgDir string, stems []string) ([]InspectRow, error) {
+	paths, err := artifact.List(pkgDir, r, stems)
+	if err != nil {
+		return nil, err
+	}
+	var out []InspectRow
+	for _, path := range paths {
+		if err := e.inspectPkg(r, path); err != nil {
+			return out, err
+		}
+		man, err := artifact.Load(path)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, InspectRow{
+			ID:      r.ID,
+			Version: man.Version,
+			Origin:  man.Origin,
+			Signed:  SignedLabel(man.Inspect),
+			SHA256:  man.SHA256,
+			Path:    path,
+		})
+	}
+	return out, nil
 }
 
 // PruneRow is retention applied to one product.
@@ -423,11 +477,16 @@ func (e *Engine) Prune(id string) ([]PruneRow, error) {
 				continue
 			}
 			matched++
+			start := e.beginProductLog(r.ID, "prune")
 			removed, err := e.pruneProduct(r, pkgDir, stems)
 			if err != nil {
+				e.finishProductLog(r.ID, "prune", "error", err.Error(), start)
 				return err
 			}
-			out = append(out, PruneRow{ID: r.ID, Keep: retain.Keep(r), Removed: removed})
+			row := PruneRow{ID: r.ID, Keep: retain.Keep(r), Removed: removed}
+			e.appendProductLog(r.ID, "prune", fmt.Sprintf("%s keep %d removed %d\n", row.ID, row.Keep, len(row.Removed)))
+			e.finishProductLog(r.ID, "prune", "ok", "", start)
+			out = append(out, row)
 		}
 		if id != "" && matched == 0 {
 			return fmt.Errorf("unknown product %q", id)
@@ -435,4 +494,43 @@ func (e *Engine) Prune(id string) ([]PruneRow, error) {
 		return nil
 	})
 	return out, err
+}
+
+// PruneProduct applies retention for one expanded product ID.
+func (e *Engine) PruneProduct(id string) (PruneRow, error) {
+	r, lib, err := e.findExpanded(id)
+	if err != nil {
+		return PruneRow{}, err
+	}
+	start := e.beginProductLog(r.ID, "prune")
+	var row PruneRow
+	err = e.withLock(func() error {
+		pkgDir := e.PkgDir()
+		st, loadErr := state.Load(e.Home)
+		if loadErr != nil {
+			return loadErr
+		}
+		rec, _ := st.Get(r.ID)
+		if _, backfillErr := e.BackfillProduct(r, rec, pkgDir, filePrefixes(lib)); backfillErr != nil {
+			return backfillErr
+		}
+		removed, pruneErr := e.pruneProduct(r, pkgDir, filePrefixes(lib))
+		if pruneErr != nil {
+			return pruneErr
+		}
+		row = PruneRow{ID: r.ID, Keep: retain.Keep(r), Removed: removed}
+		return nil
+	})
+	if err != nil {
+		e.appendProductLog(r.ID, "prune", err.Error()+"\n")
+		e.finishProductLog(r.ID, "prune", "error", err.Error(), start)
+		return row, err
+	}
+	line := fmt.Sprintf("%s keep %d removed %d\n", row.ID, row.Keep, len(row.Removed))
+	e.appendProductLog(r.ID, "prune", line)
+	if e.Log != nil {
+		_, _ = e.log().Write([]byte(line))
+	}
+	e.finishProductLog(r.ID, "prune", "ok", "", start)
+	return row, nil
 }

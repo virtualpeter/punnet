@@ -227,6 +227,9 @@ func TestAuthRoles(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `#/products/new`) {
 		t.Fatal("ui missing add product on products")
 	}
+	if !strings.Contains(rec.Body.String(), `<h3>Logs</h3>`) {
+		t.Fatal("ui missing product logs")
+	}
 
 	req = httptest.NewRequest(http.MethodGet, "/ui/icon.png", nil)
 	rec = httptest.NewRecorder()
@@ -470,6 +473,52 @@ func TestJobsPersistAcrossRestart(t *testing.T) {
 		t.Fatalf("restart jobs %d %s", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, "jobs.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "logs", "demo.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJobQueueAcceptsWhileRunning(t *testing.T) {
+	srv, home, _ := testServer(t, false)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	if _, err := srv.jobs.Start("check", "hold", func(log func(string)) error {
+		close(started)
+		<-release
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+
+	h := srv.Handler()
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs/prune", bytes.NewReader([]byte(`{"id":"demo"}`)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("prune while running %d %s", rec.Code, rec.Body.String())
+	}
+	close(release)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/products/demo", nil))
+		if rec.Code != 200 {
+			t.Fatalf("product %d %s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), `"kind":"prune"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("product logs missing: %s", rec.Body.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(home, "logs", "demo.json")); err != nil {
 		t.Fatal(err)
 	}
 }

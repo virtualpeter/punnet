@@ -13,8 +13,8 @@ import (
 	"punnet/internal/auth"
 	"punnet/internal/config"
 	"punnet/internal/history"
-	"punnet/internal/jobs"
 	"punnet/internal/ops"
+	"punnet/internal/productlog"
 	"punnet/internal/recipe"
 	"punnet/internal/state"
 )
@@ -79,6 +79,11 @@ func (s *Server) handleProduct(w http.ResponseWriter, r *http.Request) {
 		man, _ = artifact.Load(rec.BuiltPath)
 	}
 	item, _ := eng.GetLibrary(family.ID)
+	logs, err := productlog.Load(eng.Home, found.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"product": ops.Product{
 			ID:           found.ID,
@@ -101,6 +106,7 @@ func (s *Server) handleProduct(w http.ResponseWriter, r *http.Request) {
 		"manifest": man,
 		"history":  hist.LatestFirst(),
 		"packages": packageViews(pkgs),
+		"logs":     logs.LatestFirst(),
 	})
 }
 
@@ -222,12 +228,10 @@ type jobRequest struct {
 	Force      bool   `json:"force"`
 }
 
-func (s *Server) startJob(w http.ResponseWriter, kind string, req jobRequest, fn func(eng *ops.Engine, log func(string)) error) {
-	job, err := s.jobs.Start(kind, req.ID, func(log func(string)) error {
-		return fn(s.engine(), log)
-	})
+func (s *Server) startJob(w http.ResponseWriter, kind string, req jobRequest) {
+	job, err := s.enqueueJob(kind, req)
 	if err != nil {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusAccepted, job)
@@ -240,45 +244,19 @@ func decodeJob(r *http.Request) jobRequest {
 }
 
 func (s *Server) handleJobCheck(w http.ResponseWriter, r *http.Request) {
-	req := decodeJob(r)
-	s.startJob(w, "check", req, func(eng *ops.Engine, log func(string)) error {
-		eng.Log = jobs.LogWriter(log)
-		rows, err := eng.Check(req.ID)
-		for _, row := range rows {
-			log(fmt.Sprintf("%s %s %s\n", row.ID, row.Status, row.Current))
-		}
-		return err
-	})
+	s.startJob(w, "check", decodeJob(r))
 }
 
 func (s *Server) handleJobBuild(w http.ResponseWriter, r *http.Request) {
-	req := decodeJob(r)
-	s.startJob(w, "build", req, func(eng *ops.Engine, log func(string)) error {
-		_, err := s.jobsBuildLocked(eng, req.ID, req.ForceCheck, req.Force, log)
-		return err
-	})
+	s.startJob(w, "build", decodeJob(r))
 }
 
 func (s *Server) handleJobInspect(w http.ResponseWriter, r *http.Request) {
-	req := decodeJob(r)
-	s.startJob(w, "inspect", req, func(eng *ops.Engine, log func(string)) error {
-		rows, err := eng.Inspect(req.ID)
-		for _, row := range rows {
-			log(fmt.Sprintf("%s %s %s\n", row.ID, row.Version, row.SHA256))
-		}
-		return err
-	})
+	s.startJob(w, "inspect", decodeJob(r))
 }
 
 func (s *Server) handleJobPrune(w http.ResponseWriter, r *http.Request) {
-	req := decodeJob(r)
-	s.startJob(w, "prune", req, func(eng *ops.Engine, log func(string)) error {
-		rows, err := eng.Prune(req.ID)
-		for _, row := range rows {
-			log(fmt.Sprintf("%s keep %d removed %d\n", row.ID, row.Keep, len(row.Removed)))
-		}
-		return err
-	})
+	s.startJob(w, "prune", decodeJob(r))
 }
 
 func (s *Server) handleLibraryList(w http.ResponseWriter, r *http.Request) {
@@ -468,6 +446,7 @@ func (s *Server) handleConfigPut(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		s.jobs.Bind(s.dispatchJob)
 	}
 	interval, _ := next.CheckInterval()
 	s.sched.Update(interval, next.Schedule.AutoBuild)

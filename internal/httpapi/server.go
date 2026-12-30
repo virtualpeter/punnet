@@ -10,11 +10,13 @@ import (
 	"sync"
 	"time"
 
+	"punnet/internal/artifact"
 	"punnet/internal/auth"
 	"punnet/internal/config"
 	"punnet/internal/fetch"
 	"punnet/internal/jobs"
 	"punnet/internal/ops"
+	"punnet/internal/recipe"
 	"punnet/internal/schedule"
 )
 
@@ -68,6 +70,7 @@ func New(cfg config.Config, version string, logger *slog.Logger) (*Server, error
 		return nil, err
 	}
 	s.sched = schedule.New(interval, cfg.Schedule.AutoBuild, s.runScheduled)
+	runner.Bind(s.dispatchJob)
 	return s, nil
 }
 
@@ -331,48 +334,140 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runScheduled() error {
-	_, err := s.jobs.Start("check", "", func(log func(string)) error {
-		eng := s.engine()
-		eng.Log = jobs.LogWriter(log)
-		rows, err := eng.Check("")
-		for _, row := range rows {
-			log(fmt.Sprintf("%s %s %s\n", row.ID, row.Status, row.Current))
-		}
-		if err != nil {
-			return err
-		}
-		if s.sched.AutoBuild() {
-			_, err = s.jobsBuildLocked(eng, "", false, false, log)
-		}
-		return err
-	})
+	job, err := s.enqueueJob("check", jobRequest{})
 	if err != nil {
 		return err
 	}
-	// wait until job finishes so scheduler last_run is accurate
-	for {
-		cur := s.jobs.Current()
-		if cur == nil {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
+	done, ok := s.jobs.Wait(job.ID)
+	if !ok {
+		return fmt.Errorf("scheduled check disappeared")
 	}
-	list := s.jobs.List()
-	if len(list) > 0 && list[0].Status == jobs.StatusError {
-		return fmt.Errorf("%s", list[0].Error)
+	if done.Status == jobs.StatusError {
+		return fmt.Errorf("%s", done.Error)
+	}
+	if !s.sched.AutoBuild() {
+		return nil
+	}
+	build, err := s.enqueueJob("build", jobRequest{})
+	if err != nil {
+		return err
+	}
+	built, ok := s.jobs.Wait(build.ID)
+	if !ok {
+		return fmt.Errorf("scheduled build disappeared")
+	}
+	if built.Status == jobs.StatusError {
+		return fmt.Errorf("%s", built.Error)
 	}
 	return nil
 }
 
-func (s *Server) jobsBuildLocked(eng *ops.Engine, id string, forceCheck, force bool, log func(string)) ([]ops.BuildRow, error) {
-	eng.Log = jobs.LogWriter(log)
-	rows, err := eng.Build(ops.BuildOpts{ID: id, ForceCheck: forceCheck, Force: force})
-	for _, row := range rows {
-		if row.Error != "" {
-			log(fmt.Sprintf("%s %s %s\n", row.ID, row.Status, row.Error))
+func (s *Server) dispatchJob(job jobs.Job) (string, func(log func(string)) error, error) {
+	lane := job.Lane
+	if job.Kind == "build" {
+		lane = s.buildLane(job.Product)
+	}
+	if lane == "" {
+		lane = jobs.LaneIO
+	}
+	return lane, func(log func(string)) error {
+		return s.runLeaf(job, log)
+	}, nil
+}
+
+func (s *Server) enqueueJob(kind string, req jobRequest) (jobs.Job, error) {
+	products, err := s.jobProducts(kind, req.ID)
+	if err != nil {
+		return jobs.Job{}, err
+	}
+	if len(products) == 0 {
+		return jobs.Job{}, fmt.Errorf("no products to %s", kind)
+	}
+	if req.ID != "" && len(products) == 1 && products[0].ID == req.ID {
+		return s.jobs.Enqueue(jobs.Request{
+			Kind:       kind,
+			Product:    products[0].ID,
+			Lane:       s.laneFor(kind, products[0]),
+			Force:      req.Force,
+			ForceCheck: req.ForceCheck,
+			Fn: func(log func(string)) error {
+				return s.runLeaf(jobs.Job{Kind: kind, Product: products[0].ID, Force: req.Force, ForceCheck: req.ForceCheck}, log)
+			},
+		})
+	}
+	children := make([]jobs.Leaf, 0, len(products))
+	for _, product := range products {
+		p := product
+		children = append(children, jobs.Leaf{
+			Product: p.ID,
+			Lane:    s.laneFor(kind, p),
+			Fn: func(log func(string)) error {
+				return s.runLeaf(jobs.Job{Kind: kind, Product: p.ID, Force: req.Force, ForceCheck: req.ForceCheck}, log)
+			},
+		})
+	}
+	return s.jobs.Enqueue(jobs.Request{
+		Kind:       kind,
+		Product:    req.ID,
+		Force:      req.Force,
+		ForceCheck: req.ForceCheck,
+		Children:   children,
+	})
+}
+
+func (s *Server) jobProducts(kind, id string) ([]*recipe.Recipe, error) {
+	products, err := s.engine().JobProducts(id)
+	if err != nil {
+		return nil, err
+	}
+	if kind != "check" && kind != "build" {
+		return products, nil
+	}
+	var out []*recipe.Recipe
+	for _, r := range products {
+		if r.Check.Kind == "" {
+			if id != "" {
+				return nil, fmt.Errorf("%s has no version check", r.ID)
+			}
 			continue
 		}
-		log(fmt.Sprintf("%s %s %s\n", row.ID, row.Status, row.Pkg))
+		out = append(out, r)
 	}
-	return rows, err
+	return out, nil
+}
+
+func (s *Server) laneFor(kind string, r *recipe.Recipe) string {
+	if kind == "build" && artifact.Origin(r) == artifact.OriginRebuilt {
+		return jobs.LaneRebuild
+	}
+	return jobs.LaneIO
+}
+
+func (s *Server) buildLane(id string) string {
+	products, err := s.engine().JobProducts(id)
+	if err != nil || len(products) == 0 {
+		return jobs.LaneIO
+	}
+	return s.laneFor("build", products[0])
+}
+
+func (s *Server) runLeaf(job jobs.Job, log func(string)) error {
+	eng := s.engine()
+	eng.Log = jobs.LogWriter(log)
+	switch job.Kind {
+	case "check":
+		_, err := eng.CheckProduct(job.Product)
+		return err
+	case "build":
+		_, err := eng.BuildProduct(ops.BuildOpts{ID: job.Product, ForceCheck: job.ForceCheck, Force: job.Force})
+		return err
+	case "inspect":
+		_, err := eng.InspectProduct(job.Product)
+		return err
+	case "prune":
+		_, err := eng.PruneProduct(job.Product)
+		return err
+	default:
+		return fmt.Errorf("unknown job kind %q", job.Kind)
+	}
 }
