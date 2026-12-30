@@ -122,4 +122,13 @@ func TestPackagesListAndDeleteLatest(t *testing.T) {
 	if err := eng.DeletePackage("demo", "other-1.0.0.pkg"); err == nil {
 		t.Fatal("expected unknown package")
 	}
+
+	path, err := eng.PackageFile("demo", "demo-1.2.2.pkg", false)
+	if err != nil || path != oldPath {
+		t.Fatalf("package file %q %v", path, err)
+	}
+	side, err := eng.PackageFile("demo", "demo-1.2.2.pkg", true)
+	if err != nil || side != artifact.SidecarPath(oldPath) {
+		t.Fatalf("sidecar file %q %v", side, err)
+	}
 }

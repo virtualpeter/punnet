@@ -55,9 +55,14 @@
   input, select, textarea { width: 100%; padding: 0.4rem; border: 1px solid var(--border); border-radius: 0.4rem; background: var(--bg); color: var(--text); }
   textarea { min-height: 8rem; font-family: ui-monospace, monospace; font-size: 0.85rem; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.8rem; }
-  #login { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; }
-  #login.show { display: flex; }
+  #login, #pkg-dialog { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; }
+  #login.show, #pkg-dialog.show { display: flex; }
   #login .card { width: min(360px, 92vw); }
+  #pkg-dialog .card { width: min(640px, 92vw); max-height: 90vh; overflow: auto; }
+  button.linkish { background: none; color: var(--accent); padding: 0; text-align: left; }
+  .meta { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.35rem 0.7rem; }
+  .meta dt { color: var(--muted); }
+  .meta dd { margin: 0; overflow-wrap: anywhere; }
   .timeline { display: flex; flex-direction: column; gap: 0.4rem; }
   .tick { display: grid; grid-template-columns: 9rem 1fr; gap: 0.6rem; }
   pre { white-space: pre-wrap; background: var(--bg); padding: 0.7rem; border-radius: 0.4rem; max-height: 20rem; overflow: auto; }
@@ -69,7 +74,6 @@
   <h1><img class="ui-logo" src="/ui/icon.png?v=2" width="28" height="28" alt=""> Punnet</h1>
   <nav>
     <a href="#/products" data-route="products">Products</a>
-    <a href="#/library" data-route="library">Library</a>
     <a href="#/jobs" data-route="jobs">Jobs</a>
     <a href="#/config" data-route="config">Config</a>
     <a href="#/users" data-route="users" id="nav-users">Users</a>
@@ -90,6 +94,12 @@
     <p class="muted" id="login-error"></p>
     <button type="submit">Sign in</button>
   </form>
+</div>
+<div id="pkg-dialog">
+  <div class="card">
+    <div class="row"><h2 id="pkg-dialog-title" style="margin:0">Package</h2><button type="button" class="secondary" id="pkg-dialog-close" style="margin-left:auto">Close</button></div>
+    <div id="pkg-dialog-body"></div>
+  </div>
 </div>
 <script>
 const state = { me: null, admin: false };
@@ -126,11 +136,17 @@ document.getElementById('logout').onclick = async () => {
 
 function route() {
   const hash = location.hash.replace(/^#\/?/, '') || 'products';
-  const [page, id] = hash.split('/');
+  const [page, id, action] = hash.split('/');
+  if (page === 'library') {
+    if (!id) location.hash = '#/products';
+    else if (id === 'new') location.hash = '#/products/new';
+    else location.hash = '#/products/' + encodeURIComponent(id) + '/edit';
+    return;
+  }
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('active', a.dataset.route === page));
+  if (page === 'products' && id === 'new') return renderProductEdit('new');
+  if (page === 'products' && id && action === 'edit') return renderProductEdit(id);
   if (page === 'products' && id) return renderProduct(id);
-  if (page === 'library' && id) return renderLibraryEdit(id);
-  if (page === 'library') return renderLibrary();
   if (page === 'jobs') return renderJobs();
   if (page === 'config') return renderConfig();
   if (page === 'users') return renderUsers();
@@ -147,6 +163,11 @@ async function renderProducts() {
       <span class="muted">next ${fmt(sched.next_run)} · last ${fmt(sched.last_run)} ${sched.last_error || ''}</span>
       ${adminButtons('<button id="check-all">Check all</button><button id="build-all">Build all</button>')}
     </div></div>
+    ${adminButtons(`<div class="card"><div class="row">
+      <input id="search-q" placeholder="Search hints" style="max-width:16rem">
+      <button class="secondary" id="search-btn">Search</button>
+      <a href="#/products/new"><button>Add product</button></a>
+    </div><div id="search-hits"></div></div>`)}
     <div class="card"><table><thead><tr><th>ID</th><th>Name</th><th>Version</th><th>Built</th><th>State</th><th></th></tr></thead><tbody>
     ${(data.products || []).map(p => `<tr>
       <td><a href="#/products/${p.id}">${p.id}</a></td>
@@ -154,10 +175,12 @@ async function renderProducts() {
       <td>${esc(p.version || '-')}</td>
       <td>${esc(p.built_version || '-')}</td>
       <td class="state-${(p.state || '').replace(' ', '')}">${esc(p.state)}</td>
-      <td>${adminButtons(`<button data-check="${p.id}">Check</button> <button data-build="${p.id}">Build</button>`)}</td>
+      <td>${adminButtons(`<button data-check="${p.id}">Check</button> <button data-build="${p.id}">Build</button> <a href="#/products/${encodeURIComponent(p.id)}/edit"><button class="secondary" type="button">Edit</button></a>`)}</td>
     </tr>`).join('')}
     </tbody></table></div>`;
   bindJobs();
+  const searchBtn = document.getElementById('search-btn');
+  if (searchBtn) searchBtn.onclick = doSearch;
 }
 
 async function renderProduct(id) {
@@ -167,7 +190,7 @@ async function renderProduct(id) {
   const hist = data.history || [];
   app.innerHTML = `<div class="card">
       <div class="row"><h2 style="margin:0">${esc(p.name)}</h2><span class="muted">${esc(p.id)}</span>
-      ${adminButtons(`<button data-check="${p.id}">Check</button><button data-build="${p.id}">Build</button>`)}</div>
+      ${adminButtons(`<button data-check="${p.id}">Check</button><button data-build="${p.id}">Build</button><a href="#/products/${encodeURIComponent(p.id)}/edit"><button class="secondary" type="button">Edit</button></a>`)}</div>
       <p>State <strong>${esc(p.state)}</strong> · version ${esc(p.version || '-')} · built ${esc(p.built_version || '-')}</p>
       <p class="muted">${esc(p.record && p.record.url || '')}</p>
       <p>Origin ${esc(man.origin || '-')} · SHA-256 ${esc(man.sha256 || '-')} · signed ${esc(signed(man.inspect))}</p>
@@ -175,8 +198,8 @@ async function renderProduct(id) {
     </div>
     <div class="card"><h3>Packages</h3>
       <table><thead><tr><th>Package</th><th>Version</th><th>Built</th><th>Origin</th><th>Size</th><th></th></tr></thead><tbody>
-      ${(data.packages || []).map(pkg => `<tr>
-        <td><a href="${esc(pkg.url)}">${esc(pkg.name)}</a>${pkg.latest ? ' <span class="muted">latest</span>' : ''}</td>
+      ${(data.packages || []).map((pkg, i) => `<tr>
+        <td><button type="button" class="linkish" data-pkgidx="${i}">${esc(pkg.name)}</button>${pkg.latest ? ' <span class="muted">latest</span>' : ''}</td>
         <td>${esc(pkg.version || '-')}</td>
         <td>${fmt(pkg.built_at)}</td>
         <td>${esc(pkg.origin || '-')}</td>
@@ -192,6 +215,8 @@ async function renderProduct(id) {
       </tbody></table>
     </div>`;
   bindJobs();
+  state.packages = data.packages || [];
+  document.querySelectorAll('[data-pkgidx]').forEach(btn => btn.onclick = () => openPackage(state.packages[Number(btn.dataset.pkgidx)]));
   document.querySelectorAll('[data-delpkg]').forEach(btn => btn.onclick = async () => {
     if (!confirm('Delete ' + btn.dataset.delpkg + '?')) return;
     try {
@@ -200,29 +225,6 @@ async function renderProduct(id) {
     } catch (err) {
       alert(err.message);
     }
-  });
-}
-
-async function renderLibrary() {
-  const data = await api('/api/library');
-  app.innerHTML = `<div class="card"><div class="row">
-      <input id="search-q" placeholder="Search hints" style="max-width:16rem">
-      <button class="secondary" id="search-btn">Search</button>
-      ${adminButtons('<a href="#/library/new"><button>Add product</button></a>')}
-    </div><div id="search-hits"></div></div>
-    <div class="card"><table><thead><tr><th>ID</th><th>Name</th><th>Check</th><th></th></tr></thead><tbody>
-    ${(data.library || []).map(item => `<tr>
-      <td><a href="#/library/${item.recipe.id}">${item.recipe.id}</a></td>
-      <td>${esc(item.recipe.name)}</td>
-      <td>${esc((item.recipe.check || {}).kind || '')}</td>
-      <td>${adminButtons(`<button class="secondary" data-del="${item.recipe.id}">Delete</button>`)}</td>
-    </tr>`).join('')}
-    </tbody></table></div>`;
-  document.getElementById('search-btn').onclick = doSearch;
-  document.querySelectorAll('[data-del]').forEach(btn => btn.onclick = async () => {
-    if (!confirm('Delete ' + btn.dataset.del + '?')) return;
-    await api('/api/library/' + btn.dataset.del, { method: 'DELETE' });
-    renderLibrary();
   });
 }
 
@@ -237,17 +239,18 @@ async function doSearch() {
     if (btn.dataset.key && !btn.dataset.key.includes(':')) body.id = btn.dataset.key;
     else body.from_hint = btn.dataset.hint;
     await api('/api/library', { method: 'POST', body: JSON.stringify(body) });
-    renderLibrary();
+    renderProducts();
   });
 }
 
-async function renderLibraryEdit(id) {
+async function renderProductEdit(id) {
   const isNew = id === 'new';
   const item = isNew ? { recipe: { check: {}, download: {}, track: {} }, crate_json: {} } : await api('/api/library/' + encodeURIComponent(id));
   const r = item.recipe || {};
   const c = r.check || {};
+  const back = isNew ? '#/products' : '#/products/' + encodeURIComponent(id);
   app.innerHTML = `<form class="card" id="lib-form">
-    <h2>${isNew ? 'Add product' : esc(r.id)}</h2>
+    <h2>${isNew ? 'Add product' : 'Edit ' + esc(r.name || r.id)}</h2>
     <div class="grid">
       <div><label>ID</label><input name="id" value="${esc(r.id || '')}" ${isNew ? '' : 'readonly'}></div>
       <div><label>Name</label><input name="name" value="${esc(r.name || '')}"></div>
@@ -269,7 +272,8 @@ async function renderLibraryEdit(id) {
     <textarea name="crate_json">${esc(JSON.stringify(item.crate_json || {}, null, 2))}</textarea>
     <div class="row" style="margin-top:0.8rem">
       ${adminButtons('<button type="submit">Save</button>')}
-      <a href="#/library"><button type="button" class="secondary">Back</button></a>
+      ${!isNew ? adminButtons('<button type="button" class="secondary" id="product-delete">Delete</button>') : ''}
+      <a href="${back}"><button type="button" class="secondary">Back</button></a>
     </div>
     <p class="muted" id="lib-error"></p>
   </form>`;
@@ -288,6 +292,7 @@ async function renderLibraryEdit(id) {
           track: fd.get('track'), track_line: fd.get('track_line'), track_lines: lines,
           app_name: fd.get('app_name'), crate_json: crate
         })});
+        location.hash = '#/products';
       } else {
         const recipe = Object.assign({}, r, {
           name: fd.get('name'), bundle_id: fd.get('bundle_id'), team_id: fd.get('team_id'),
@@ -296,9 +301,19 @@ async function renderLibraryEdit(id) {
           download: Object.assign({}, r.download || {}, { url: fd.get('download_url') }),
           track: { within: fd.get('track'), line: fd.get('track_line'), lines: lines }
         });
-        await api('/api/library/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify({ recipe, crate_json: crate, app_name: fd.get('app_name') }) });
+        await api('/api/library/' + encodeURIComponent(r.id || id), { method: 'PUT', body: JSON.stringify({ recipe, crate_json: crate, app_name: fd.get('app_name') }) });
+        location.hash = back;
       }
-      location.hash = '#/library';
+    } catch (err) {
+      document.getElementById('lib-error').textContent = err.message;
+    }
+  };
+  const del = document.getElementById('product-delete');
+  if (del) del.onclick = async () => {
+    if (!confirm('Delete ' + (r.id || id) + '?')) return;
+    try {
+      await api('/api/library/' + encodeURIComponent(r.id || id), { method: 'DELETE' });
+      location.hash = '#/products';
     } catch (err) {
       document.getElementById('lib-error').textContent = err.message;
     }
@@ -422,6 +437,64 @@ function fmtDur(ms) {
 }
 function signed(insp) { if (!insp) return '-'; if (insp.signed === true) return 'yes'; if (insp.signed === false) return 'no'; return insp.status || '-'; }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function absURL(path) { return path ? new URL(path, location.origin).href : ''; }
+function metaRow(label, value) {
+  return `<dt>${esc(label)}</dt><dd>${value || '-'}</dd>`;
+}
+function closePackage() { document.getElementById('pkg-dialog').classList.remove('show'); }
+async function openPackage(pkg) {
+  if (!pkg) return;
+  const dialog = document.getElementById('pkg-dialog');
+  const body = document.getElementById('pkg-dialog-body');
+  document.getElementById('pkg-dialog-title').textContent = pkg.name;
+  body.innerHTML = '<p class="muted">Loading metadata…</p>';
+  dialog.classList.add('show');
+  try {
+    const res = await fetch(pkg.manifest_url || ('/repo/pkgs/' + pkg.name.replace(/\.pkg$/, '.json')));
+    if (!res.ok) throw new Error('sidecar not found');
+    const man = await res.json();
+    const repo = absURL(pkg.url || ('/repo/pkgs/' + pkg.name));
+    const sidecarRepo = absURL(pkg.manifest_url || ('/repo/pkgs/' + pkg.name.replace(/\.pkg$/, '.json')));
+    const localSidecarPath = man.pkg ? man.pkg.replace(/\.pkg$/, '.json') : '';
+    const insp = man.inspect || {};
+    body.innerHTML = `<dl class="meta">
+      ${metaRow('Repo URL', repo ? `<a href="${esc(repo)}">${esc(repo)}</a>` : '')}
+      ${metaRow('Repo sidecar', sidecarRepo ? `<a href="${esc(sidecarRepo)}">${esc(sidecarRepo)}</a>` : '')}
+      ${metaRow('Local file', man.pkg ? `<button type="button" class="linkish" data-reveal="pkg">${esc(man.pkg)}</button>` : '')}
+      ${metaRow('Local sidecar', localSidecarPath ? `<button type="button" class="linkish" data-reveal="sidecar">${esc(localSidecarPath)}</button>` : '')}
+      ${metaRow('ID', esc(man.id || pkg.id || ''))}
+      ${metaRow('Version', esc(man.version || pkg.version || ''))}
+      ${metaRow('Built', esc(fmt(man.built_at || pkg.built_at)))}
+      ${metaRow('Origin', esc(man.origin || pkg.origin || ''))}
+      ${metaRow('Size', esc(fmtSize(man.size || pkg.size)))}
+      ${metaRow('SHA-256', esc(man.sha256 || pkg.sha256 || ''))}
+      ${metaRow('Download URL', man.url ? `<a href="${esc(man.url)}">${esc(man.url)}</a>` : '')}
+      ${metaRow('Signed', esc(signed(insp)))}
+      ${metaRow('Signer', esc(insp.signer || ''))}
+      ${metaRow('Team ID', esc(insp.team_id || ''))}
+      ${metaRow('Inspected', esc(fmt(insp.checked_at)))}
+      ${metaRow('Certificate', esc(fmt(insp.cert_expires_at)))}
+      ${metaRow('pkgutil', esc(insp.pkgutil || insp.error || insp.status || ''))}
+    </dl>`;
+    body.querySelectorAll('[data-reveal]').forEach(btn => btn.onclick = async () => {
+      try {
+        const q = btn.dataset.reveal === 'sidecar' ? '?sidecar=1' : '';
+        await api('/api/products/' + encodeURIComponent(pkg.id) + '/packages/' + encodeURIComponent(pkg.name) + '/reveal' + q, { method: 'POST', body: '{}' });
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+  } catch (err) {
+    body.innerHTML = `<p class="muted">${esc(err.message)}</p>`;
+  }
+}
+document.getElementById('pkg-dialog-close').onclick = closePackage;
+document.getElementById('pkg-dialog').addEventListener('click', (e) => {
+  if (e.target.id === 'pkg-dialog') closePackage();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closePackage();
+});
 
 async function boot() {
   try {

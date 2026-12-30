@@ -140,6 +140,43 @@ func (e *Engine) Packages(id string) ([]Package, error) {
 	return out, nil
 }
 
+// PackageFile returns the local PKG or sidecar path for a product package.
+func (e *Engine) PackageFile(id, name string, sidecar bool) (string, error) {
+	if !validPkgName(name) {
+		return "", fmt.Errorf("invalid package name")
+	}
+	lib, matched, err := e.matchingRecipes(id)
+	if err != nil {
+		return "", err
+	}
+	stems := filePrefixes(lib)
+	stem, _, ok := artifact.ParseName(name, stems)
+	if !ok {
+		return "", fmt.Errorf("unknown package %q", name)
+	}
+	owned := false
+	for _, r := range matched {
+		if artifact.Owns(r, stem) {
+			owned = true
+			break
+		}
+	}
+	if !owned {
+		return "", fmt.Errorf("unknown package %q", name)
+	}
+	path := filepath.Join(e.PkgDir(), name)
+	if sidecar {
+		path = artifact.SidecarPath(path)
+	}
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("unknown package %q", name)
+		}
+		return "", err
+	}
+	return path, nil
+}
+
 // DeletePackage removes one local PKG and sidecar, records the removal, and
 // retargets latest when the deleted file was the current build.
 func (e *Engine) DeletePackage(id, name string) error {

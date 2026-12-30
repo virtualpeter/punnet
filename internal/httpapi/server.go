@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/status", s.authAPI(s.handleStatus))
 	mux.HandleFunc("GET /api/products/{id}", s.authAPI(s.handleProduct))
+	mux.HandleFunc("POST /api/products/{id}/packages/{name}/reveal", s.authAPI(s.handlePackageReveal))
 	mux.HandleFunc("DELETE /api/products/{id}/packages/{name}", s.adminAPI(s.handlePackageDelete))
 	mux.HandleFunc("GET /api/products/{id}/history", s.authAPI(s.handleHistory))
 	mux.HandleFunc("GET /api/schedule", s.authAPI(s.handleSchedule))

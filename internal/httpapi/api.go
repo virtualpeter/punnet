@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
+	"runtime"
 	"strings"
 
 	"punnet/internal/artifact"
@@ -16,6 +18,15 @@ import (
 	"punnet/internal/recipe"
 	"punnet/internal/state"
 )
+
+var revealLocalFile = revealInFinder
+
+func revealInFinder(path string) error {
+	if runtime.GOOS != "darwin" {
+		return fmt.Errorf("opening Finder is only supported on macOS")
+	}
+	return exec.Command("open", "-R", path).Run()
+}
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	products, err := s.engine().Status()
@@ -109,6 +120,28 @@ func packageViews(pkgs []ops.Package) []packageView {
 		})
 	}
 	return out
+}
+
+func (s *Server) handlePackageReveal(w http.ResponseWriter, r *http.Request) {
+	sidecar := r.URL.Query().Get("sidecar") == "1"
+	path, err := s.engine().PackageFile(r.PathValue("id"), r.PathValue("name"), sidecar)
+	if err != nil {
+		msg := err.Error()
+		status := http.StatusInternalServerError
+		if strings.Contains(msg, "unknown") || strings.Contains(msg, "invalid") {
+			status = http.StatusNotFound
+			if strings.Contains(msg, "invalid") {
+				status = http.StatusBadRequest
+			}
+		}
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	if err := revealLocalFile(path); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"path": path})
 }
 
 func (s *Server) handlePackageDelete(w http.ResponseWriter, r *http.Request) {

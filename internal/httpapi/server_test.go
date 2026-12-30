@@ -221,6 +221,12 @@ func TestAuthRoles(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `/ui/icon.png`) {
 		t.Fatal("ui missing icon")
 	}
+	if strings.Contains(rec.Body.String(), `data-route="library"`) {
+		t.Fatal("ui still has library tab")
+	}
+	if !strings.Contains(rec.Body.String(), `#/products/new`) {
+		t.Fatal("ui missing add product on products")
+	}
 
 	req = httptest.NewRequest(http.MethodGet, "/ui/icon.png", nil)
 	rec = httptest.NewRecorder()
@@ -381,6 +387,46 @@ func TestProductPackages(t *testing.T) {
 	}
 	if after.Product.BuiltVersion != "1.2.2" {
 		t.Fatalf("built version not retargeted %s", rec.Body.String())
+	}
+}
+
+func TestProductPackageReveal(t *testing.T) {
+	srv, home, _ := testServer(t, false)
+	h := srv.Handler()
+	var revealed string
+	prev := revealLocalFile
+	revealLocalFile = func(path string) error {
+		revealed = path
+		return nil
+	}
+	t.Cleanup(func() { revealLocalFile = prev })
+
+	req := httptest.NewRequest(http.MethodPost, "/api/products/demo/packages/demo-1.2.3.pkg/reveal", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("reveal %d %s", rec.Code, rec.Body.String())
+	}
+	want := filepath.Join(home, "pkgs", "demo-1.2.3.pkg")
+	if revealed != want {
+		t.Fatalf("revealed %q want %q", revealed, want)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/products/demo/packages/demo-1.2.3.pkg/reveal?sidecar=1", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("reveal sidecar %d %s", rec.Code, rec.Body.String())
+	}
+	if revealed != filepath.Join(home, "pkgs", "demo-1.2.3.json") {
+		t.Fatalf("revealed sidecar %q", revealed)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/products/demo/packages/missing-1.0.0.pkg/reveal", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing reveal %d", rec.Code)
 	}
 }
 
