@@ -47,6 +47,11 @@ func (s *Server) handleProduct(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	pkgs, err := eng.Packages(found.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	st, err := state.Load(eng.Home)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -84,7 +89,44 @@ func (s *Server) handleProduct(w http.ResponseWriter, r *http.Request) {
 		"library":  item,
 		"manifest": man,
 		"history":  hist.LatestFirst(),
+		"packages": packageViews(pkgs),
 	})
+}
+
+type packageView struct {
+	ops.Package
+	URL         string `json:"url"`
+	ManifestURL string `json:"manifest_url"`
+}
+
+func packageViews(pkgs []ops.Package) []packageView {
+	out := make([]packageView, 0, len(pkgs))
+	for _, p := range pkgs {
+		out = append(out, packageView{
+			Package:     p,
+			URL:         "/repo/pkgs/" + p.Name,
+			ManifestURL: "/repo/pkgs/" + strings.TrimSuffix(p.Name, ".pkg") + ".json",
+		})
+	}
+	return out
+}
+
+func (s *Server) handlePackageDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	name := r.PathValue("name")
+	if err := s.engine().DeletePackage(id, name); err != nil {
+		msg := err.Error()
+		status := http.StatusInternalServerError
+		if strings.Contains(msg, "unknown") || strings.Contains(msg, "invalid") {
+			status = http.StatusNotFound
+			if strings.Contains(msg, "invalid") {
+				status = http.StatusBadRequest
+			}
+		}
+		writeJSON(w, status, map[string]string{"error": msg})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {

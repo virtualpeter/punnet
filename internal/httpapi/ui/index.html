@@ -173,6 +173,18 @@ async function renderProduct(id) {
       <p>Origin ${esc(man.origin || '-')} · SHA-256 ${esc(man.sha256 || '-')} · signed ${esc(signed(man.inspect))}</p>
       <p><a href="/repo/${p.id}/latest.pkg">latest.pkg</a> · <a href="/repo/${p.id}/latest.json">latest.json</a></p>
     </div>
+    <div class="card"><h3>Packages</h3>
+      <table><thead><tr><th>Package</th><th>Version</th><th>Built</th><th>Origin</th><th>Size</th><th></th></tr></thead><tbody>
+      ${(data.packages || []).map(pkg => `<tr>
+        <td><a href="${esc(pkg.url)}">${esc(pkg.name)}</a>${pkg.latest ? ' <span class="muted">latest</span>' : ''}</td>
+        <td>${esc(pkg.version || '-')}</td>
+        <td>${fmt(pkg.built_at)}</td>
+        <td>${esc(pkg.origin || '-')}</td>
+        <td>${fmtSize(pkg.size)}</td>
+        <td>${adminButtons(`<button class="secondary" data-delpkg="${esc(pkg.name)}">Delete</button>`)}</td>
+      </tr>`).join('') || '<tr><td colspan="6" class="muted">No local packages.</td></tr>'}
+      </tbody></table>
+    </div>
     <div class="card"><h3>History</h3>
       <div class="timeline">${hist.map(v => `<div class="tick"><div class="muted">${fmt(v.first_seen_at)}</div><div><strong>${esc(v.version)}</strong> published ${fmt(v.published_at)} ${(v.builds||[]).map(b => b.removed_at ? 'removed' : 'local').join(', ')}</div></div>`).join('') || '<p class="muted">No history yet.</p>'}</div>
       <table><thead><tr><th>Version</th><th>First seen</th><th>Published</th><th>Origin</th></tr></thead><tbody>
@@ -180,6 +192,15 @@ async function renderProduct(id) {
       </tbody></table>
     </div>`;
   bindJobs();
+  document.querySelectorAll('[data-delpkg]').forEach(btn => btn.onclick = async () => {
+    if (!confirm('Delete ' + btn.dataset.delpkg + '?')) return;
+    try {
+      await api('/api/products/' + encodeURIComponent(id) + '/packages/' + encodeURIComponent(btn.dataset.delpkg), { method: 'DELETE' });
+      await renderProduct(id);
+    } catch (err) {
+      alert(err.message);
+    }
+  });
 }
 
 async function renderLibrary() {
@@ -379,6 +400,12 @@ async function startJob(path, body) {
 }
 
 function fmt(v) { return v ? new Date(v).toISOString().replace('.000Z','Z') : '-'; }
+function fmtSize(n) {
+  if (!n) return '-';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
 function jobFmt(v) { return v ? new Date(v).toISOString().replace(/\.\d+Z$/, 'Z') : '-'; }
 function jobTimes(j) {
   const start = jobFmt(j.started_at);

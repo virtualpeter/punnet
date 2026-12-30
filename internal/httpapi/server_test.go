@@ -282,6 +282,108 @@ func TestLibraryAPI(t *testing.T) {
 	}
 }
 
+func TestProductPackages(t *testing.T) {
+	srv, home, _ := testServer(t, true)
+	h := srv.Handler()
+	pkgDir := filepath.Join(home, "pkgs")
+	older := filepath.Join(pkgDir, "demo-1.2.2.pkg")
+	if err := os.WriteFile(older, []byte("older"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	man := &artifact.Manifest{ID: "demo", Version: "1.2.2", Pkg: older, Origin: "vendor", BuiltAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Size: 5}
+	if err := man.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	login := func(user, pass string) *http.Cookie {
+		body, _ := json.Marshal(map[string]string{"username": user, "password": pass})
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("login %s: %d %s", user, rec.Code, rec.Body.String())
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == auth.CookieName {
+				return c
+			}
+		}
+		t.Fatal("missing cookie")
+		return nil
+	}
+
+	admin := login("admin", "secret")
+	req := httptest.NewRequest(http.MethodGet, "/api/products/demo", nil)
+	req.AddCookie(admin)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("product %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"url":"/repo/pkgs/demo-1.2.3.pkg"`) {
+		t.Fatalf("missing repo url %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"name":"demo-1.2.2.pkg"`) {
+		t.Fatalf("missing older package %s", rec.Body.String())
+	}
+
+	reader := login("reader", "reader")
+	req = httptest.NewRequest(http.MethodDelete, "/api/products/demo/packages/demo-1.2.2.pkg", nil)
+	req.AddCookie(reader)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("readonly delete %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/products/demo/packages/demo-1.2.3.pkg", nil)
+	req.AddCookie(admin)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete latest %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(pkgDir, "demo-1.2.3.pkg")); !os.IsNotExist(err) {
+		t.Fatal("deleted pkg still present")
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/repo/demo/latest.pkg", nil))
+	if rec.Code != 200 {
+		t.Fatalf("latest after delete %d", rec.Code)
+	}
+	if rec.Body.String() != "older" {
+		t.Fatalf("latest body %q", rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/products/demo", nil)
+	req.AddCookie(admin)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("product after delete %d %s", rec.Code, rec.Body.String())
+	}
+	var after struct {
+		Packages []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"packages"`
+		Product struct {
+			BuiltVersion string `json:"built_version"`
+		} `json:"product"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &after); err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Packages) != 1 || after.Packages[0].Name != "demo-1.2.2.pkg" || after.Packages[0].URL != "/repo/pkgs/demo-1.2.2.pkg" {
+		t.Fatalf("packages after delete %+v", after.Packages)
+	}
+	if after.Product.BuiltVersion != "1.2.2" {
+		t.Fatalf("built version not retargeted %s", rec.Body.String())
+	}
+}
+
 func TestJobsPersistAcrossRestart(t *testing.T) {
 	srv, home, _ := testServer(t, false)
 	h := srv.Handler()
