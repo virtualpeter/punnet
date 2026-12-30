@@ -16,7 +16,9 @@ import (
 	"punnet/internal/artifact"
 	"punnet/internal/auth"
 	"punnet/internal/config"
+	"punnet/internal/productlog"
 	"punnet/internal/state"
+	"punnet/internal/store"
 )
 
 func testServer(t *testing.T, authOn bool) (*Server, string, string) {
@@ -472,11 +474,15 @@ func TestJobsPersistAcrossRestart(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"kind":"prune"`) {
 		t.Fatalf("restart jobs %d %s", rec.Code, rec.Body.String())
 	}
-	if _, err := os.Stat(filepath.Join(home, "jobs.json")); err != nil {
+	if _, err := os.Stat(store.Path(home)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(home, "logs", "demo.json")); err != nil {
+	logs, err := productlog.Load(home, "demo")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(logs.Runs) == 0 {
+		t.Fatal("missing product logs")
 	}
 }
 
@@ -518,7 +524,11 @@ func TestJobQueueAcceptsWhileRunning(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := os.Stat(filepath.Join(home, "logs", "demo.json")); err != nil {
+	logs, err := productlog.Load(home, "demo")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(logs.Runs) == 0 {
+		t.Fatal("missing product logs")
 	}
 }

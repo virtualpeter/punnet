@@ -1,11 +1,11 @@
 package productlog
 
 import (
-	"encoding/json"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"punnet/internal/store"
 )
 
 const (
@@ -41,43 +41,64 @@ func Path(home, id string) string {
 }
 
 func Load(home, id string) (*File, error) {
-	data, err := os.ReadFile(Path(home, id))
+	if home == "" {
+		return &File{ID: id, Runs: []Run{}}, nil
+	}
+	db, err := store.Open(home)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &File{ID: id, Runs: []Run{}}, nil
+		return nil, err
+	}
+	rows, err := db.SQL.Query(`SELECT job_id, kind, status, error, log, started_at, ended_at
+		FROM product_runs WHERE product_id = ? ORDER BY id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	f := &File{ID: id, Runs: []Run{}}
+	for rows.Next() {
+		var (
+			run                Run
+			startedAt, endedAt string
+		)
+		if err := rows.Scan(&run.JobID, &run.Kind, &run.Status, &run.Error, &run.Log, &startedAt, &endedAt); err != nil {
+			return nil, err
 		}
-		return nil, err
+		run.StartedAt = store.ParseTime(startedAt)
+		run.EndedAt = store.ParseTime(endedAt)
+		f.Runs = append(f.Runs, run)
 	}
-	var f File
-	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, err
-	}
-	if f.ID == "" {
-		f.ID = id
-	}
-	if f.Runs == nil {
-		f.Runs = []Run{}
-	}
-	return &f, nil
+	return f, rows.Err()
 }
 
 func (f *File) Save(home string) error {
-	if err := os.MkdirAll(Dir(home), 0o755); err != nil {
+	if home == "" {
+		return nil
+	}
+	db, err := store.Open(home)
+	if err != nil {
 		return err
 	}
 	if f.Runs == nil {
 		f.Runs = []Run{}
 	}
-	data, err := json.MarshalIndent(f, "", "  ")
+	tx, err := db.SQL.Begin()
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	tmp := Path(home, f.ID) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM product_runs WHERE product_id = ?`, f.ID); err != nil {
 		return err
 	}
-	return os.Rename(tmp, Path(home, f.ID))
+	for _, run := range f.Runs {
+		if _, err := tx.Exec(`INSERT INTO product_runs (
+			product_id, job_id, kind, status, error, log, started_at, ended_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			f.ID, run.JobID, run.Kind, run.Status, run.Error, run.Log, store.FormatTime(run.StartedAt), store.FormatTime(run.EndedAt),
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // LatestFirst returns runs newest first.

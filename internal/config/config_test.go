@@ -161,3 +161,40 @@ func TestForcedMCXUnwrap(t *testing.T) {
 		t.Fatalf("forced %#v", cfg)
 	}
 }
+
+func TestRuntimeOverlayFromStore(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("library: /from-file\nhome: "+home+"\ncrate: /file-crate\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvManagedPlist, filepath.Join(dir, "missing.plist"))
+	t.Setenv("PUNNET_LIBRARY", "")
+	t.Setenv("PUNNET_HOME", "")
+	t.Setenv("CRATE", "")
+	t.Setenv("PUNNET_CRATE", "")
+	cfg, err := Load(Options{ConfigFile: cfgPath, Runtime: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Crate = "/runtime-crate"
+	cfg.Schedule.AutoBuild = false
+	if err := SaveRuntime(home, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(Options{ConfigFile: cfgPath, Runtime: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Crate != "/runtime-crate" || got.Schedule.AutoBuild {
+		t.Fatalf("runtime %#v", got)
+	}
+	plain, err := Load(Options{ConfigFile: cfgPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Crate != "/file-crate" {
+		t.Fatalf("cli load should ignore runtime overlay: %#v", plain)
+	}
+}

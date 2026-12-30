@@ -1,15 +1,14 @@
 package jobs
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
 
 	"punnet/internal/productlog"
+	"punnet/internal/store"
 )
 
 const (
@@ -59,11 +58,6 @@ type Request struct {
 	ForceCheck bool
 	Fn         func(log func(string)) error
 	Children   []Leaf
-}
-
-type storeFile struct {
-	Seq  int   `json:"seq"`
-	Jobs []Job `json:"jobs"`
 }
 
 // Dispatch recreates work for a queued job after restart.
@@ -359,6 +353,7 @@ func (r *Runner) run(id string, fn func(log func(string)) error, lane string) {
 			return
 		}
 		job.Log = capLog(job.Log + line)
+		_ = r.saveLocked()
 		snap := r.snapshotLocked(job)
 		r.publish(snap)
 		r.mu.Unlock()
@@ -460,22 +455,38 @@ func (r *Runner) refreshParentLocked(parent *Job) {
 }
 
 func (r *Runner) loadLocked() error {
-	data, err := os.ReadFile(Path(r.home))
+	db, err := store.Open(r.home)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
 		return err
 	}
-	var stored storeFile
-	if err := json.Unmarshal(data, &stored); err != nil {
+	if seq, err := db.Meta("job_seq"); err != nil {
+		return err
+	} else if n, err := strconv.Atoi(seq); err == nil {
+		r.seq = n
+	}
+	rows, err := db.SQL.Query(`SELECT id, kind, product, parent, lane, status, error, log, force, force_check, started_at, ended_at
+		FROM jobs ORDER BY position, id`)
+	if err != nil {
 		return err
 	}
-	r.seq = stored.Seq
 	changed := false
 	now := time.Now().UTC()
-	for i := range stored.Jobs {
-		job := stored.Jobs[i]
+	var interrupted []*Job
+	for rows.Next() {
+		var (
+			job                Job
+			force, forceCheck  int
+			startedAt, endedAt string
+		)
+		if err := rows.Scan(&job.ID, &job.Kind, &job.Product, &job.Parent, &job.Lane, &job.Status, &job.Error, &job.Log,
+			&force, &forceCheck, &startedAt, &endedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		job.Force = store.IntBool(force)
+		job.ForceCheck = store.IntBool(forceCheck)
+		job.StartedAt = store.ParseTime(startedAt)
+		job.EndedAt = store.ParseTime(endedAt)
 		if id, err := strconv.Atoi(job.ID); err == nil && id > r.seq {
 			r.seq = id
 		}
@@ -489,13 +500,46 @@ func (r *Runner) loadLocked() error {
 				job.Log += "\n"
 			}
 			job.Log += "interrupted\n"
-			if job.Product != "" {
-				_ = productlog.Finish(r.home, job.Product, "", job.Kind, job.Status, job.Error, job.Log, job.EndedAt)
-			}
 			changed = true
 		}
 		cp := job
 		r.jobs = append(r.jobs, &cp)
+		if job.Error == "interrupted" && job.Product != "" {
+			interrupted = append(interrupted, r.jobs[len(r.jobs)-1])
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	childRows, err := db.SQL.Query(`SELECT parent_id, child_id FROM job_children ORDER BY parent_id, position`)
+	if err != nil {
+		return err
+	}
+	children := map[string][]string{}
+	for childRows.Next() {
+		var parent, child string
+		if err := childRows.Scan(&parent, &child); err != nil {
+			childRows.Close()
+			return err
+		}
+		children[parent] = append(children[parent], child)
+	}
+	if err := childRows.Err(); err != nil {
+		childRows.Close()
+		return err
+	}
+	if err := childRows.Close(); err != nil {
+		return err
+	}
+	for _, job := range r.jobs {
+		job.Children = children[job.ID]
+	}
+	for _, job := range interrupted {
+		_ = productlog.Finish(r.home, job.Product, "", job.Kind, job.Status, job.Error, job.Log, job.EndedAt)
 	}
 	for _, job := range r.jobs {
 		if len(job.Children) > 0 {
@@ -513,23 +557,40 @@ func (r *Runner) saveLocked() error {
 	if r.home == "" {
 		return nil
 	}
-	if err := os.MkdirAll(r.home, 0o755); err != nil {
-		return err
-	}
-	stored := storeFile{Seq: r.seq, Jobs: make([]Job, 0, len(r.jobs))}
-	for _, job := range r.jobs {
-		stored.Jobs = append(stored.Jobs, *job)
-	}
-	data, err := json.MarshalIndent(stored, "", "  ")
+	db, err := store.Open(r.home)
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	tmp := Path(r.home) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	tx, err := db.SQL.Begin()
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, Path(r.home))
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM job_children`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM jobs`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES ('job_seq', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, strconv.Itoa(r.seq)); err != nil {
+		return err
+	}
+	for i, job := range r.jobs {
+		if _, err := tx.Exec(`INSERT INTO jobs (
+			id, kind, product, parent, lane, status, error, log, force, force_check, started_at, ended_at, position
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			job.ID, job.Kind, job.Product, job.Parent, job.Lane, job.Status, job.Error, job.Log,
+			store.BoolInt(job.Force), store.BoolInt(job.ForceCheck), store.FormatTime(job.StartedAt), store.FormatTime(job.EndedAt), i,
+		); err != nil {
+			return err
+		}
+		for j, child := range job.Children {
+			if _, err := tx.Exec(`INSERT INTO job_children (parent_id, child_id, position) VALUES (?, ?, ?)`, job.ID, child, j); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 func (r *Runner) snapshotLocked(job *Job) Job {

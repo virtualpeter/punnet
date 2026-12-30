@@ -1,10 +1,11 @@
 package state
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"time"
+
+	"punnet/internal/store"
 )
 
 // Record is the last successful or failed check for one product.
@@ -35,7 +36,7 @@ func (r Record) AlreadyBuilt(version, url string) bool {
 	return err == nil
 }
 
-// File is the on-disk watch state.
+// File is the watch state snapshot.
 type File struct {
 	Products map[string]Record `json:"products"`
 }
@@ -45,41 +46,70 @@ func Path(home string) string {
 }
 
 func Load(home string) (*File, error) {
-	path := Path(home)
-	data, err := os.ReadFile(path)
+	if home == "" {
+		return &File{Products: map[string]Record{}}, nil
+	}
+	db, err := store.Open(home)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &File{Products: map[string]Record{}}, nil
+		return nil, err
+	}
+	rows, err := db.SQL.Query(`SELECT id, version, url, upstream_version, upstream_url, held, checked_at, error,
+		built_version, built_url, built_path, built_at, build_error FROM product_state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	f := &File{Products: map[string]Record{}}
+	for rows.Next() {
+		var (
+			id, checkedAt, builtAt string
+			held                   int
+			rec                    Record
+		)
+		if err := rows.Scan(&id, &rec.Version, &rec.URL, &rec.UpstreamVersion, &rec.UpstreamURL, &held, &checkedAt, &rec.Error,
+			&rec.BuiltVersion, &rec.BuiltURL, &rec.BuiltPath, &builtAt, &rec.BuildError); err != nil {
+			return nil, err
 		}
-		return nil, err
+		rec.Held = store.IntBool(held)
+		rec.CheckedAt = store.ParseTime(checkedAt)
+		rec.BuiltAt = store.ParseTime(builtAt)
+		f.Products[id] = rec
 	}
-	var f File
-	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, err
-	}
-	if f.Products == nil {
-		f.Products = map[string]Record{}
-	}
-	return &f, nil
+	return f, rows.Err()
 }
 
 func (f *File) Save(home string) error {
-	if err := os.MkdirAll(home, 0o755); err != nil {
+	if home == "" {
+		return nil
+	}
+	db, err := store.Open(home)
+	if err != nil {
 		return err
 	}
 	if f.Products == nil {
 		f.Products = map[string]Record{}
 	}
-	data, err := json.MarshalIndent(f, "", "  ")
+	tx, err := db.SQL.Begin()
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	tmp := Path(home) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM product_state`); err != nil {
 		return err
 	}
-	return os.Rename(tmp, Path(home))
+	for id, rec := range f.Products {
+		if _, err := tx.Exec(`INSERT INTO product_state (
+			id, version, url, upstream_version, upstream_url, held, checked_at, error,
+			built_version, built_url, built_path, built_at, build_error
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, rec.Version, rec.URL, rec.UpstreamVersion, rec.UpstreamURL, store.BoolInt(rec.Held),
+			store.FormatTime(rec.CheckedAt), rec.Error, rec.BuiltVersion, rec.BuiltURL, rec.BuiltPath,
+			store.FormatTime(rec.BuiltAt), rec.BuildError,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (f *File) Get(id string) (Record, bool) {

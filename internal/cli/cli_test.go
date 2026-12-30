@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"punnet/internal/history"
 	"punnet/internal/recipe"
 )
 
@@ -145,8 +146,12 @@ printf 'pkg' > "$out"
 	if _, err := os.Stat(filepath.Join(home, "pkgs", "com.example.demo-1.2.3.json")); err != nil {
 		t.Fatalf("missing sidecar: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(home, "history", "demo.json")); err != nil {
-		t.Fatalf("missing history: %v", err)
+	hist, err := history.Load(home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hist.Versions) == 0 {
+		t.Fatal("missing history")
 	}
 }
 
@@ -182,9 +187,12 @@ func TestHistoryKeepsFirstSeenAndPublished(t *testing.T) {
 	if err := Run([]string{"check", "--id", "santa"}, "test"); err != nil {
 		t.Fatal(err)
 	}
-	first, err := os.ReadFile(filepath.Join(home, "history", "santa.json"))
+	first, err := history.Load(home, "santa")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(first.Versions) != 1 || first.Versions[0].FirstSeenAt.IsZero() {
+		t.Fatalf("first history %#v", first.Versions)
 	}
 	if err := Run([]string{"check", "--id", "santa"}, "test"); err != nil {
 		t.Fatal(err)
@@ -197,15 +205,15 @@ func TestHistoryKeepsFirstSeenAndPublished(t *testing.T) {
 	if !strings.Contains(histOut, "2026.11") || !strings.Contains(histOut, "2026-11-20T12:00:00Z") {
 		t.Fatalf("history output:\n%s", histOut)
 	}
-	second, err := os.ReadFile(filepath.Join(home, "history", "santa.json"))
+	second, err := history.Load(home, "santa")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(second), `"version": "2026.11"`) != 1 {
-		t.Fatalf("duplicate version rows:\n%s", second)
+	if len(second.Versions) != 1 || second.Versions[0].Version != "2026.11" {
+		t.Fatalf("duplicate version rows: %#v", second.Versions)
 	}
-	if !strings.Contains(string(first), `"first_seen_at"`) || !strings.Contains(string(second), `"first_seen_at"`) {
-		t.Fatalf("missing first_seen:\n%s", second)
+	if !second.Versions[0].FirstSeenAt.Equal(first.Versions[0].FirstSeenAt) {
+		t.Fatalf("first_seen changed: %s vs %s", first.Versions[0].FirstSeenAt, second.Versions[0].FirstSeenAt)
 	}
 }
 

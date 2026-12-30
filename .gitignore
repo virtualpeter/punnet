@@ -13,6 +13,8 @@ virtualpete.punnet.cli-*.pkg
 # Generated hint indexes and local watch state
 /hints/
 *.db
+*.db-wal
+*.db-shm
 /config.yaml
 
 # Dependency directories

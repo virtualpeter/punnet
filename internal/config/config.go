@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"punnet/internal/paths"
+	"punnet/internal/store"
 )
 
 const (
@@ -95,7 +96,7 @@ func Defaults() Config {
 }
 
 // Load reads OS defaults, config files, config.d, environment, optional
-// runtime JSON, managed preferences, then command-line overrides.
+// runtime overlay, managed preferences, then command-line overrides.
 func Load(opts Options) (Config, error) {
 	if err := requireConfigFile(opts); err != nil {
 		return Config{}, err
@@ -258,12 +259,12 @@ func RuntimePath(home string) string {
 }
 
 func LoadRuntime(home string, base Config) (Config, error) {
-	data, err := os.ReadFile(RuntimePath(home))
+	data, err := store.LoadRuntimeJSON(home)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return base, nil
-		}
 		return Config{}, err
+	}
+	if len(data) == 0 {
+		return base, nil
 	}
 	merged := configMap(base)
 	var overlay map[string]any
@@ -281,9 +282,6 @@ func LoadRuntime(home string, base Config) (Config, error) {
 }
 
 func SaveRuntime(home string, cfg Config) error {
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		return err
-	}
 	safe := cfg.Redacted()
 	safe.GitHubToken = cfg.GitHubToken
 	safe.Auth.SigningKey = cfg.Auth.SigningKey
@@ -292,11 +290,7 @@ func SaveRuntime(home string, cfg Config) error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := RuntimePath(home) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, RuntimePath(home))
+	return store.SaveRuntimeJSON(home, data)
 }
 
 func (c Config) Redacted() Config {

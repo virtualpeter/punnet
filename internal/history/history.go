@@ -2,10 +2,11 @@ package history
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"sort"
 	"time"
+
+	"punnet/internal/store"
 )
 
 // Inspect is the last local validity summary kept with a build.
@@ -58,43 +59,123 @@ func Path(home, id string) string {
 }
 
 func Load(home, id string) (*File, error) {
-	data, err := os.ReadFile(Path(home, id))
+	if home == "" {
+		return &File{ID: id, Versions: []Version{}}, nil
+	}
+	db, err := store.Open(home)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &File{ID: id, Versions: []Version{}}, nil
+		return nil, err
+	}
+	rows, err := db.SQL.Query(`SELECT version, url, upstream_version, held, first_seen_at, published_at, last_seen_at
+		FROM history_versions WHERE product_id = ? ORDER BY first_seen_at, version`, id)
+	if err != nil {
+		return nil, err
+	}
+	f := &File{ID: id, Versions: []Version{}}
+	index := map[string]int{}
+	for rows.Next() {
+		var (
+			v                              Version
+			held                           int
+			firstSeen, published, lastSeen string
+		)
+		if err := rows.Scan(&v.Version, &v.URL, &v.UpstreamVersion, &held, &firstSeen, &published, &lastSeen); err != nil {
+			rows.Close()
+			return nil, err
 		}
+		v.Held = store.IntBool(held)
+		v.FirstSeenAt = store.ParseTime(firstSeen)
+		v.PublishedAt = store.ParseTime(published)
+		v.LastSeenAt = store.ParseTime(lastSeen)
+		index[v.Version] = len(f.Versions)
+		f.Versions = append(f.Versions, v)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, err
 	}
-	var f File
-	if err := json.Unmarshal(data, &f); err != nil {
+	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	if f.ID == "" {
-		f.ID = id
+	builds, err := db.SQL.Query(`SELECT version, built_at, path, origin, sha256, size, inspect_json, removed_at
+		FROM history_builds WHERE product_id = ? ORDER BY id`, id)
+	if err != nil {
+		return nil, err
 	}
-	if f.Versions == nil {
-		f.Versions = []Version{}
+	defer builds.Close()
+	for builds.Next() {
+		var (
+			version, builtAt, removedAt, inspectJSON string
+			b                                        Build
+		)
+		if err := builds.Scan(&version, &builtAt, &b.Path, &b.Origin, &b.SHA256, &b.Size, &inspectJSON, &removedAt); err != nil {
+			return nil, err
+		}
+		b.BuiltAt = store.ParseTime(builtAt)
+		b.RemovedAt = store.ParseTime(removedAt)
+		if inspectJSON != "" {
+			_ = json.Unmarshal([]byte(inspectJSON), &b.Inspect)
+		}
+		i, ok := index[version]
+		if !ok {
+			continue
+		}
+		f.Versions[i].Builds = append(f.Versions[i].Builds, b)
 	}
-	return &f, nil
+	return f, builds.Err()
 }
 
 func (f *File) Save(home string) error {
-	if err := os.MkdirAll(Dir(home), 0o755); err != nil {
+	if home == "" {
+		return nil
+	}
+	db, err := store.Open(home)
+	if err != nil {
 		return err
 	}
 	if f.Versions == nil {
 		f.Versions = []Version{}
 	}
-	data, err := json.MarshalIndent(f, "", "  ")
+	tx, err := db.SQL.Begin()
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	tmp := Path(home, f.ID) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM history_builds WHERE product_id = ?`, f.ID); err != nil {
 		return err
 	}
-	return os.Rename(tmp, Path(home, f.ID))
+	if _, err := tx.Exec(`DELETE FROM history_versions WHERE product_id = ?`, f.ID); err != nil {
+		return err
+	}
+	for _, version := range f.Versions {
+		if _, err := tx.Exec(`INSERT INTO history_versions (
+			product_id, version, url, upstream_version, held, first_seen_at, published_at, last_seen_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			f.ID, version.Version, version.URL, version.UpstreamVersion, store.BoolInt(version.Held),
+			store.FormatTime(version.FirstSeenAt), store.FormatTime(version.PublishedAt), store.FormatTime(version.LastSeenAt),
+		); err != nil {
+			return err
+		}
+		for _, build := range version.Builds {
+			inspect := ""
+			if build.Inspect.Status != "" || !build.Inspect.CheckedAt.IsZero() || build.Inspect.Signer != "" || build.Inspect.Error != "" || build.Inspect.Signed != nil {
+				data, err := json.Marshal(build.Inspect)
+				if err != nil {
+					return err
+				}
+				inspect = string(data)
+			}
+			if _, err := tx.Exec(`INSERT INTO history_builds (
+				product_id, version, built_at, path, origin, sha256, size, inspect_json, removed_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				f.ID, version.Version, store.FormatTime(build.BuiltAt), build.Path, build.Origin, build.SHA256,
+				build.Size, inspect, store.FormatTime(build.RemovedAt),
+			); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 // Seen records that a version was observed. Rechecks update last_seen_at

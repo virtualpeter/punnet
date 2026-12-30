@@ -1,11 +1,12 @@
 package hints
 
 import (
-	"encoding/json"
-	"os"
+	"database/sql"
 	"path/filepath"
 	"sort"
 	"time"
+
+	"punnet/internal/store"
 )
 
 const (
@@ -47,21 +48,41 @@ func Path(home, source string) string {
 }
 
 func Load(home, source string) (*Index, error) {
-	data, err := os.ReadFile(Path(home, source))
+	if home == "" {
+		return &Index{Source: source, Items: map[string]Item{}}, nil
+	}
+	db, err := store.Open(home)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &Index{Source: source, Items: map[string]Item{}}, nil
+		return nil, err
+	}
+	idx := &Index{Source: source, Items: map[string]Item{}}
+	var fetched string
+	err = db.SQL.QueryRow(`SELECT fetched_at FROM hint_indexes WHERE source = ?`, source).Scan(&fetched)
+	if err == nil {
+		idx.FetchedAt = store.ParseTime(fetched)
+	} else if err != sql.ErrNoRows {
+		return nil, err
+	}
+	rows, err := db.SQL.Query(`SELECT id, name, version, url, homepage, team_id, type, check_kind, check_url, repo, computed, notes
+		FROM hint_items WHERE source = ?`, source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			item     Item
+			computed int
+		)
+		item.Source = source
+		if err := rows.Scan(&item.ID, &item.Name, &item.Version, &item.URL, &item.Homepage, &item.TeamID, &item.Type,
+			&item.CheckKind, &item.CheckURL, &item.Repo, &computed, &item.Notes); err != nil {
+			return nil, err
 		}
-		return nil, err
+		item.Computed = store.IntBool(computed)
+		idx.Items[item.ID] = item
 	}
-	var idx Index
-	if err := json.Unmarshal(data, &idx); err != nil {
-		return nil, err
-	}
-	if idx.Items == nil {
-		idx.Items = map[string]Item{}
-	}
-	return &idx, nil
+	return idx, rows.Err()
 }
 
 func LoadAll(home string) (map[string]*Index, error) {
@@ -77,7 +98,11 @@ func LoadAll(home string) (map[string]*Index, error) {
 }
 
 func (idx *Index) Save(home string) error {
-	if err := os.MkdirAll(Dir(home), 0o755); err != nil {
+	if home == "" {
+		return nil
+	}
+	db, err := store.Open(home)
+	if err != nil {
 		return err
 	}
 	if idx.Items == nil {
@@ -86,16 +111,35 @@ func (idx *Index) Save(home string) error {
 	if idx.FetchedAt.IsZero() {
 		idx.FetchedAt = time.Now().UTC()
 	}
-	data, err := json.MarshalIndent(idx, "", "  ")
+	tx, err := db.SQL.Begin()
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	tmp := Path(home, idx.Source) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO hint_indexes (source, fetched_at) VALUES (?, ?)
+		ON CONFLICT(source) DO UPDATE SET fetched_at = excluded.fetched_at`, idx.Source, store.FormatTime(idx.FetchedAt)); err != nil {
 		return err
 	}
-	return os.Rename(tmp, Path(home, idx.Source))
+	if _, err := tx.Exec(`DELETE FROM hint_items WHERE source = ?`, idx.Source); err != nil {
+		return err
+	}
+	for id, item := range idx.Items {
+		if item.ID == "" {
+			item.ID = id
+		}
+		if item.Source == "" {
+			item.Source = idx.Source
+		}
+		if _, err := tx.Exec(`INSERT INTO hint_items (
+			source, id, name, version, url, homepage, team_id, type, check_kind, check_url, repo, computed, notes
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			idx.Source, item.ID, item.Name, item.Version, item.URL, item.Homepage, item.TeamID, item.Type,
+			item.CheckKind, item.CheckURL, item.Repo, store.BoolInt(item.Computed), item.Notes,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (idx *Index) Sorted() []Item {

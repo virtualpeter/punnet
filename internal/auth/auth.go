@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"punnet/internal/store"
 )
 
 const (
@@ -49,34 +51,56 @@ func UsersPath(home string) string {
 }
 
 func LoadUsers(home string) (*File, error) {
-	data, err := os.ReadFile(UsersPath(home))
+	if home == "" {
+		return &File{}, nil
+	}
+	db, err := store.Open(home)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &File{}, nil
+		return nil, err
+	}
+	rows, err := db.SQL.Query(`SELECT username, password_hash, role, disabled FROM users ORDER BY username`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	f := &File{}
+	for rows.Next() {
+		var (
+			user     User
+			disabled int
+		)
+		if err := rows.Scan(&user.Username, &user.PasswordHash, &user.Role, &disabled); err != nil {
+			return nil, err
 		}
-		return nil, err
+		user.Disabled = store.IntBool(disabled)
+		f.Users = append(f.Users, user)
 	}
-	var f File
-	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, err
-	}
-	return &f, nil
+	return f, rows.Err()
 }
 
 func (f *File) Save(home string) error {
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		return err
+	if home == "" {
+		return nil
 	}
-	data, err := json.MarshalIndent(f, "", "  ")
+	db, err := store.Open(home)
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	tmp := UsersPath(home) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	tx, err := db.SQL.Begin()
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, UsersPath(home))
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM users`); err != nil {
+		return err
+	}
+	for _, user := range f.Users {
+		if _, err := tx.Exec(`INSERT INTO users (username, password_hash, role, disabled) VALUES (?, ?, ?, ?)`,
+			user.Username, user.PasswordHash, user.Role, store.BoolInt(user.Disabled)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (f *File) Get(username string) (User, bool) {

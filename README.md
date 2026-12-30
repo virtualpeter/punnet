@@ -183,10 +183,7 @@ By default punnet reads `./library` when that directory exists, otherwise `libra
 Last seen versions, hint indexes, history, and built PKGs stay out of the library. On a Mac that already has `~/.local/share/punnet`, that directory stays the home:
 
 ```
-~/.local/share/punnet/state.json
-~/.local/share/punnet/jobs.json
-~/.local/share/punnet/hints/
-~/.local/share/punnet/history/
+~/.local/share/punnet/punnet.db
 ~/.local/share/punnet/pkgs/
 ~/.local/share/punnet/pkgs/com.northpolesec.santa-2026.11.pkg
 ~/.local/share/punnet/pkgs/com.northpolesec.santa-2026.11.json
@@ -194,7 +191,7 @@ Last seen versions, hint indexes, history, and built PKGs stay out of the librar
 
 A new macOS install uses `~/Library/Application Support/punnet`. Linux uses `~/.local/share/punnet`. Windows uses `%LocalAppData%\punnet`.
 
-`state.json` is the current watch snapshot. `jobs.json` is the dashboard job history, including logs, and survives a `punnet serve` restart. A job that was still running is marked interrupted. `history/<id>.json` is the durable timeline for one product ID. Each PKG can have a sidecar manifest with origin, hash, size, inspect results, and a reserved `scan` object for later enterprise checks.
+`punnet.db` holds the watch snapshot, job queue and logs, product timelines, hint indexes, dashboard users, and serve runtime settings. Config YAML, `config.d`, and managed preferences stay files. On first open, punnet imports any older `state.json`, `jobs.json`, `history/`, `logs/`, `hints/`, `users.json`, and `server.json` files and renames them with a `.migrated` suffix. A job that was still running is marked interrupted. Each PKG can have a sidecar manifest with origin, hash, size, inspect results, and a reserved `scan` object for later enterprise checks.
 
 Override that directory with `home` in config, `--home`, or `PUNNET_HOME`.
 
