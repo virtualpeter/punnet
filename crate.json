@@ -1,0 +1,12 @@
+{
+  "$comment": "make package / make signed-package / make notarize  —  crate build --config crate.json",
+  "virtualpete.punnet.cli": {
+    "binary": "/usr/local/bin/punnet==punnet",
+    "file": [
+      "/Library/Application Support/punnet/config.yaml==packaging/config.yaml"
+    ],
+    "inputdir": [
+      "/Library/Application Support/punnet/config.d==packaging/config.d"
+    ]
+  }
+}

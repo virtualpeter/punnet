@@ -14,6 +14,11 @@ import (
 	"punnet/internal/recipe"
 )
 
+func TestMain(m *testing.M) {
+	_ = os.Setenv("PUNNET_MANAGED_PLIST", filepath.Join(os.TempDir(), "punnet-cli-no-managed.plist"))
+	os.Exit(m.Run())
+}
+
 func TestCheckWanted(t *testing.T) {
 	home := t.TempDir()
 	lib := t.TempDir()
@@ -79,6 +84,7 @@ func TestBuildWithFakeCrate(t *testing.T) {
 	recipeJSON := `{
   "id": "demo",
   "name": "Demo",
+  "bundle_id": "com.example.demo",
   "check": {
     "kind": "json",
     "url": "` + srv.URL + `",
@@ -117,7 +123,7 @@ printf 'pkg' > "$out"
 			t.Fatal(err)
 		}
 	})
-	if !strings.Contains(out, "built") || !strings.Contains(out, "demo-1.2.3.pkg") {
+	if !strings.Contains(out, "built") || !strings.Contains(out, "com.example.demo-1.2.3.pkg") {
 		t.Fatalf("build output:\n%s", out)
 	}
 	skip := capture(t, func() {
@@ -136,7 +142,7 @@ printf 'pkg' > "$out"
 	if !strings.Contains(force, "built") {
 		t.Fatalf("expected force rebuild:\n%s", force)
 	}
-	if _, err := os.Stat(filepath.Join(home, "pkgs", "demo-1.2.3.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(home, "pkgs", "com.example.demo-1.2.3.json")); err != nil {
 		t.Fatalf("missing sidecar: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(home, "history", "demo.json")); err != nil {
@@ -385,6 +391,7 @@ func TestTrackLinesBuildSeparately(t *testing.T) {
 	recipeJSON := `{
   "id": "amazon-corretto",
   "name": "Amazon Corretto",
+  "bundle_id": "com.amazon.corretto.{line}",
   "check": {
     "kind": "json",
     "url": "` + srv.URL + `/{line}",
@@ -442,7 +449,7 @@ printf 'pkg' > "$out"
 			t.Fatal(err)
 		}
 	})
-	if !strings.Contains(built, "amazon-corretto-17-17.0.13.pkg") || !strings.Contains(built, "amazon-corretto-21-21.0.5.pkg") {
+	if !strings.Contains(built, "com.amazon.corretto.17-17.0.13.pkg") || !strings.Contains(built, "com.amazon.corretto.21-21.0.5.pkg") {
 		t.Fatalf("build output:\n%s", built)
 	}
 }
@@ -657,6 +664,30 @@ func TestImportCatalogShowHints(t *testing.T) {
 	})
 	if strings.Contains(hintDrift, "hint index missing") {
 		t.Fatalf("hints output:\n%s", hintDrift)
+	}
+}
+
+func TestCLIOverridesHomeAndLibrary(t *testing.T) {
+	home := t.TempDir()
+	lib := t.TempDir()
+	otherHome := t.TempDir()
+	otherLib := t.TempDir()
+	product := filepath.Join(lib, "demo")
+	if err := os.Mkdir(product, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(product, "recipe.json"), []byte(`{"id":"demo","name":"Demo","check":{"kind":"json","url":"https://example.com","version":"v"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PUNNET_HOME", otherHome)
+	t.Setenv("PUNNET_LIBRARY", otherLib)
+	out := capture(t, func() {
+		if err := Run([]string{"--library", lib, "--home", home, "status"}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "demo") {
+		t.Fatalf("status output:\n%s", out)
 	}
 }
 

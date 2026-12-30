@@ -1,0 +1,26 @@
+config_file: "/Library/Application Support/punnet/config.yaml"
+config_dir: "/Library/Application Support/punnet/config.d"
+
+server:
+  listen_addr: "127.0.0.1:8080"
+  public_url: ""
+  insecure_allow_without_auth: false
+
+tls:
+  enabled: false
+  cert_file: ""
+  key_file: ""
+
+library: "/Library/Application Support/punnet/library"
+home: "/Library/Application Support/punnet"
+crate: "/usr/local/bin/crate"
+github_token: ""
+
+auth:
+  enabled: true
+  signing_key: ""
+  token_ttl: "12h"
+
+schedule:
+  check_interval: "6h"
+  auto_build: true

@@ -25,8 +25,11 @@ func TestFindCrateFromEnv(t *testing.T) {
 }
 
 func TestOutputName(t *testing.T) {
-	if got := OutputName("claude", "20.3155.1"); got != "claude-20.3155.1.pkg" {
+	if got := OutputName(&recipe.Recipe{ID: "claude"}, "20.3155.1"); got != "claude-20.3155.1.pkg" {
 		t.Fatalf("got %s", got)
+	}
+	if got := OutputName(&recipe.Recipe{ID: "claude", BundleID: "com.anthropic.claudefordesktop"}, "20.3155.1"); got != "com.anthropic.claudefordesktop-20.3155.1.pkg" {
+		t.Fatalf("bundle name %s", got)
 	}
 }
 
@@ -58,18 +61,22 @@ if ! grep -q "https://example.com/demo.pkg" "$config"; then
   echo "url not rendered" >&2
   exit 1
 fi
+case "$out" in
+  *.pkg) ;;
+  *) out="$out.pkg" ;;
+esac
 printf 'pkg' > "$out"
 `
 	if err := os.WriteFile(crate, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r := &recipe.Recipe{ID: "demo", Dir: product}
+	r := &recipe.Recipe{ID: "demo", BundleID: "com.example.demo", Dir: product}
 	outDir := filepath.Join(dir, "pkgs")
 	res, err := Run(crate, r, "1.2.3", "https://example.com/demo.pkg", outDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Path != filepath.Join(outDir, "demo-1.2.3.pkg") {
+	if res.Path != filepath.Join(outDir, "com.example.demo-1.2.3.pkg") {
 		t.Fatalf("path %s", res.Path)
 	}
 	data, err := os.ReadFile(res.Path)
@@ -78,5 +85,20 @@ printf 'pkg' > "$out"
 	}
 	if string(data) != "pkg" {
 		t.Fatalf("pkg contents %q", data)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, ".building", "com.example.demo-1.2.3.pkg")); !os.IsNotExist(err) {
+		t.Fatal("staging pkg should be renamed away")
+	}
+	ents, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range ents {
+		if ent.Name() == ".building" {
+			continue
+		}
+		if ent.Name() != "com.example.demo-1.2.3.pkg" {
+			t.Fatalf("unexpected output %s", ent.Name())
+		}
 	}
 }

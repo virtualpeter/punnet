@@ -36,6 +36,11 @@ func TestParseNameLongestID(t *testing.T) {
 	if !ok || id != "santa" || version != "2026.11" {
 		t.Fatalf("santa %s %s %v", id, version, ok)
 	}
+	stems := []string{"santa", "com.northpolesec.santa"}
+	id, version, ok = ParseName("com.northpolesec.santa-2026.11.pkg", stems)
+	if !ok || id != "com.northpolesec.santa" || version != "2026.11" {
+		t.Fatalf("bundle %s %s %v", id, version, ok)
+	}
 }
 
 func TestEnsureWritesSidecar(t *testing.T) {

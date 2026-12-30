@@ -127,14 +127,44 @@ func rebuiltValue(val any) bool {
 	return false
 }
 
-// ParseName splits id-version.pkg using known product IDs, longest first.
-func ParseName(name string, ids []string) (id, version string, ok bool) {
+// FilePrefixes lists product IDs and bundle IDs used in PKG filenames.
+// Older files use the product ID; new files use the bundle ID.
+func FilePrefixes(lib []*recipe.Recipe) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	add := func(s string) {
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; ok {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	for _, r := range recipe.ExpandAll(lib) {
+		add(r.ID)
+		add(r.BundleID)
+	}
+	return out
+}
+
+// Owns reports whether a parsed filename prefix belongs to this recipe.
+func Owns(r *recipe.Recipe, prefix string) bool {
+	if r == nil || prefix == "" {
+		return false
+	}
+	return prefix == r.ID || prefix == r.BundleID
+}
+
+// ParseName splits {stem}-{version}.pkg using known stems, longest first.
+func ParseName(name string, stems []string) (stem, version string, ok bool) {
 	if !strings.HasSuffix(name, ".pkg") {
 		return "", "", false
 	}
 	base := strings.TrimSuffix(name, ".pkg")
 	best := ""
-	for _, cand := range ids {
+	for _, cand := range stems {
 		prefix := cand + "-"
 		if strings.HasPrefix(base, prefix) && len(cand) > len(best) {
 			best = cand
@@ -184,8 +214,8 @@ func Ensure(r *recipe.Recipe, version, url, pkgPath string, builtAt time.Time) (
 	return man, nil
 }
 
-// List returns PKG paths in dir that belong to id.
-func List(dir, id string, ids []string) ([]string, error) {
+// List returns PKG paths in dir that belong to r.
+func List(dir string, r *recipe.Recipe, stems []string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -198,8 +228,8 @@ func List(dir, id string, ids []string) ([]string, error) {
 		if e.IsDir() {
 			continue
 		}
-		gotID, _, ok := ParseName(e.Name(), ids)
-		if !ok || gotID != id {
+		got, _, ok := ParseName(e.Name(), stems)
+		if !ok || !Owns(r, got) {
 			continue
 		}
 		out = append(out, filepath.Join(dir, e.Name()))

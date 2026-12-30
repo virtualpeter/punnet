@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/ui/icon.png?v=2" type="image/png">
+<link rel="apple-touch-icon" href="/ui/icon.png?v=2">
+<title>Punnet</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f3ee;
+    --card: #fff;
+    --border: #ddd4c8;
+    --text: #1f1a17;
+    --muted: #6f675f;
+    --accent: #9a3412;
+    --ok: #3f6212;
+    --warn: #a16207;
+    --bad: #b91c1c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1c1917;
+      --card: #292524;
+      --border: #44403c;
+      --text: #f5f5f4;
+      --muted: #a8a29e;
+      --accent: #fb923c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; gap: 1rem; align-items: center; padding: 0.9rem 1.2rem; border-bottom: 1px solid var(--border); background: var(--card); flex-wrap: wrap; }
+  header h1 { font-size: 1.1rem; margin: 0; display: flex; align-items: center; gap: 0.5rem; }
+  .ui-logo { display: block; width: 28px; height: 28px; object-fit: contain; }
+  nav { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+  nav a { color: var(--text); text-decoration: none; padding: 0.25rem 0.5rem; border-radius: 0.4rem; }
+  nav a.active { background: var(--accent); color: #fff; }
+  main { padding: 1.2rem; max-width: 1100px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 0.7rem; padding: 1rem; margin-bottom: 1rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+  th, td { text-align: left; padding: 0.45rem 0.4rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  button, input, select, textarea { font: inherit; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 0.4rem; padding: 0.4rem 0.7rem; cursor: pointer; }
+  button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+  .muted { color: var(--muted); }
+  .job-times { flex-basis: 100%; }
+  .state-built { color: var(--ok); }
+  .state-ready, .state-held { color: var(--warn); }
+  .state-error, .state-checkerror, .state-builderror { color: var(--bad); }
+  label { display: block; font-size: 0.85rem; margin: 0.5rem 0 0.2rem; }
+  input, select, textarea { width: 100%; padding: 0.4rem; border: 1px solid var(--border); border-radius: 0.4rem; background: var(--bg); color: var(--text); }
+  textarea { min-height: 8rem; font-family: ui-monospace, monospace; font-size: 0.85rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.8rem; }
+  #login { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; }
+  #login.show { display: flex; }
+  #login .card { width: min(360px, 92vw); }
+  .timeline { display: flex; flex-direction: column; gap: 0.4rem; }
+  .tick { display: grid; grid-template-columns: 9rem 1fr; gap: 0.6rem; }
+  pre { white-space: pre-wrap; background: var(--bg); padding: 0.7rem; border-radius: 0.4rem; max-height: 20rem; overflow: auto; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1><img class="ui-logo" src="/ui/icon.png?v=2" width="28" height="28" alt=""> Punnet</h1>
+  <nav>
+    <a href="#/products" data-route="products">Products</a>
+    <a href="#/library" data-route="library">Library</a>
+    <a href="#/jobs" data-route="jobs">Jobs</a>
+    <a href="#/config" data-route="config">Config</a>
+    <a href="#/users" data-route="users" id="nav-users">Users</a>
+  </nav>
+  <div class="row" style="margin-left:auto">
+    <span id="who" class="muted"></span>
+    <button class="secondary" id="logout">Log out</button>
+  </div>
+</header>
+<main id="app"></main>
+<div id="login">
+  <form class="card" id="login-form">
+    <h2 style="display:flex;align-items:center;gap:0.5rem"><img class="ui-logo" src="/ui/icon.png?v=2" width="28" height="28" alt=""> Sign in</h2>
+    <label>Username</label>
+    <input name="username" autocomplete="username" required>
+    <label>Password</label>
+    <input name="password" type="password" autocomplete="current-password" required>
+    <p class="muted" id="login-error"></p>
+    <button type="submit">Sign in</button>
+  </form>
+</div>
+<script>
+const state = { me: null, admin: false };
+const app = document.getElementById('app');
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, Object.assign({ credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } }, opts));
+  if (res.status === 401 && path !== '/api/auth/login') { showLogin(); throw new Error('unauthorized'); }
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function showLogin() { document.getElementById('login').classList.add('show'); }
+function hideLogin() { document.getElementById('login').classList.remove('show'); }
+
+document.getElementById('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  try {
+    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ username: fd.get('username'), password: fd.get('password') }) });
+    hideLogin();
+    await boot();
+  } catch (err) {
+    document.getElementById('login-error').textContent = err.message;
+  }
+});
+document.getElementById('logout').onclick = async () => {
+  await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+  state.me = null;
+  showLogin();
+};
+
+function route() {
+  const hash = location.hash.replace(/^#\/?/, '') || 'products';
+  const [page, id] = hash.split('/');
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('active', a.dataset.route === page));
+  if (page === 'products' && id) return renderProduct(id);
+  if (page === 'library' && id) return renderLibraryEdit(id);
+  if (page === 'library') return renderLibrary();
+  if (page === 'jobs') return renderJobs();
+  if (page === 'config') return renderConfig();
+  if (page === 'users') return renderUsers();
+  return renderProducts();
+}
+
+function adminButtons(html) { return state.admin ? html : ''; }
+
+async function renderProducts() {
+  const data = await api('/api/status');
+  const sched = data.schedule || {};
+  app.innerHTML = `<div class="card"><div class="row">
+      <strong>Schedule</strong>
+      <span class="muted">next ${fmt(sched.next_run)} · last ${fmt(sched.last_run)} ${sched.last_error || ''}</span>
+      ${adminButtons('<button id="check-all">Check all</button><button id="build-all">Build all</button>')}
+    </div></div>
+    <div class="card"><table><thead><tr><th>ID</th><th>Name</th><th>Version</th><th>Built</th><th>State</th><th></th></tr></thead><tbody>
+    ${(data.products || []).map(p => `<tr>
+      <td><a href="#/products/${p.id}">${p.id}</a></td>
+      <td>${esc(p.name)}</td>
+      <td>${esc(p.version || '-')}</td>
+      <td>${esc(p.built_version || '-')}</td>
+      <td class="state-${(p.state || '').replace(' ', '')}">${esc(p.state)}</td>
+      <td>${adminButtons(`<button data-check="${p.id}">Check</button> <button data-build="${p.id}">Build</button>`)}</td>
+    </tr>`).join('')}
+    </tbody></table></div>`;
+  bindJobs();
+}
+
+async function renderProduct(id) {
+  const data = await api('/api/products/' + encodeURIComponent(id));
+  const p = data.product;
+  const man = data.manifest || {};
+  const hist = data.history || [];
+  app.innerHTML = `<div class="card">
+      <div class="row"><h2 style="margin:0">${esc(p.name)}</h2><span class="muted">${esc(p.id)}</span>
+      ${adminButtons(`<button data-check="${p.id}">Check</button><button data-build="${p.id}">Build</button>`)}</div>
+      <p>State <strong>${esc(p.state)}</strong> · version ${esc(p.version || '-')} · built ${esc(p.built_version || '-')}</p>
+      <p class="muted">${esc(p.record && p.record.url || '')}</p>
+      <p>Origin ${esc(man.origin || '-')} · SHA-256 ${esc(man.sha256 || '-')} · signed ${esc(signed(man.inspect))}</p>
+      <p><a href="/repo/${p.id}/latest.pkg">latest.pkg</a> · <a href="/repo/${p.id}/latest.json">latest.json</a></p>
+    </div>
+    <div class="card"><h3>History</h3>
+      <div class="timeline">${hist.map(v => `<div class="tick"><div class="muted">${fmt(v.first_seen_at)}</div><div><strong>${esc(v.version)}</strong> published ${fmt(v.published_at)} ${(v.builds||[]).map(b => b.removed_at ? 'removed' : 'local').join(', ')}</div></div>`).join('') || '<p class="muted">No history yet.</p>'}</div>
+      <table><thead><tr><th>Version</th><th>First seen</th><th>Published</th><th>Origin</th></tr></thead><tbody>
+      ${hist.map(v => `<tr><td>${esc(v.version)}</td><td>${fmt(v.first_seen_at)}</td><td>${fmt(v.published_at)}</td><td>${esc(((v.builds||[])[0]||{}).origin || '-')}</td></tr>`).join('')}
+      </tbody></table>
+    </div>`;
+  bindJobs();
+}
+
+async function renderLibrary() {
+  const data = await api('/api/library');
+  app.innerHTML = `<div class="card"><div class="row">
+      <input id="search-q" placeholder="Search hints" style="max-width:16rem">
+      <button class="secondary" id="search-btn">Search</button>
+      ${adminButtons('<a href="#/library/new"><button>Add product</button></a>')}
+    </div><div id="search-hits"></div></div>
+    <div class="card"><table><thead><tr><th>ID</th><th>Name</th><th>Check</th><th></th></tr></thead><tbody>
+    ${(data.library || []).map(item => `<tr>
+      <td><a href="#/library/${item.recipe.id}">${item.recipe.id}</a></td>
+      <td>${esc(item.recipe.name)}</td>
+      <td>${esc((item.recipe.check || {}).kind || '')}</td>
+      <td>${adminButtons(`<button class="secondary" data-del="${item.recipe.id}">Delete</button>`)}</td>
+    </tr>`).join('')}
+    </tbody></table></div>`;
+  document.getElementById('search-btn').onclick = doSearch;
+  document.querySelectorAll('[data-del]').forEach(btn => btn.onclick = async () => {
+    if (!confirm('Delete ' + btn.dataset.del + '?')) return;
+    await api('/api/library/' + btn.dataset.del, { method: 'DELETE' });
+    renderLibrary();
+  });
+}
+
+async function doSearch() {
+  const q = document.getElementById('search-q').value;
+  const data = await api('/api/search?q=' + encodeURIComponent(q));
+  document.getElementById('search-hits').innerHTML = (data.hits || []).map(h =>
+    `<p>${esc(h.name)} <span class="muted">${esc(h.hint)}</span> ${adminButtons(`<button data-hint="${esc(h.source + ':' + h.id)}" data-key="${esc(h.key || '')}">Add</button>`)}</p>`
+  ).join('') || '<p class="muted">No matches.</p>';
+  document.querySelectorAll('[data-hint]').forEach(btn => btn.onclick = async () => {
+    const body = btn.dataset.key && btn.dataset.key !== btn.dataset.hint ? { id: btn.dataset.key } : { from_hint: btn.dataset.hint };
+    if (btn.dataset.key && !btn.dataset.key.includes(':')) body.id = btn.dataset.key;
+    else body.from_hint = btn.dataset.hint;
+    await api('/api/library', { method: 'POST', body: JSON.stringify(body) });
+    renderLibrary();
+  });
+}
+
+async function renderLibraryEdit(id) {
+  const isNew = id === 'new';
+  const item = isNew ? { recipe: { check: {}, download: {}, track: {} }, crate_json: {} } : await api('/api/library/' + encodeURIComponent(id));
+  const r = item.recipe || {};
+  const c = r.check || {};
+  app.innerHTML = `<form class="card" id="lib-form">
+    <h2>${isNew ? 'Add product' : esc(r.id)}</h2>
+    <div class="grid">
+      <div><label>ID</label><input name="id" value="${esc(r.id || '')}" ${isNew ? '' : 'readonly'}></div>
+      <div><label>Name</label><input name="name" value="${esc(r.name || '')}"></div>
+      <div><label>Bundle ID</label><input name="bundle_id" value="${esc(r.bundle_id || '')}"></div>
+      <div><label>Team ID</label><input name="team_id" value="${esc(r.team_id || '')}"></div>
+      <div><label>Check kind</label><select name="check_kind">${['github-releases','sparkle','xml','json','http'].map(k => `<option ${c.kind===k?'selected':''}>${k}</option>`)}</select></div>
+      <div><label>Check URL</label><input name="check_url" value="${esc(c.url || '')}"></div>
+      <div><label>GitHub repo</label><input name="repo" value="${esc(c.repo || '')}"></div>
+      <div><label>Asset regex</label><input name="asset" value="${esc(c.asset || '')}"></div>
+      <div><label>Version path/key</label><input name="version_path" value="${esc(c.version || c.version_key || '')}"></div>
+      <div><label>Download URL</label><input name="download_url" value="${esc((r.download||{}).url || '')}"></div>
+      <div><label>Track</label><select name="track">${['latest','major','minor','patch'].map(k => `<option ${((r.track||{}).within||'latest')===k?'selected':''}>${k}</option>`)}</select></div>
+      <div><label>Track line</label><input name="track_line" value="${esc((r.track||{}).line || '')}"></div>
+      <div><label>Track lines</label><input name="track_lines" value="${esc(((r.track||{}).lines || []).join(','))}"></div>
+      <div><label>Retain</label><input name="retain" value="${r.retain || ''}"></div>
+      <div><label>App name (rebuild)</label><input name="app_name" placeholder="Google Chrome.app"></div>
+    </div>
+    <label>crate.json</label>
+    <textarea name="crate_json">${esc(JSON.stringify(item.crate_json || {}, null, 2))}</textarea>
+    <div class="row" style="margin-top:0.8rem">
+      ${adminButtons('<button type="submit">Save</button>')}
+      <a href="#/library"><button type="button" class="secondary">Back</button></a>
+    </div>
+    <p class="muted" id="lib-error"></p>
+  </form>`;
+  document.getElementById('lib-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    let crate;
+    try { crate = JSON.parse(fd.get('crate_json') || '{}'); } catch (err) { document.getElementById('lib-error').textContent = 'crate.json is not valid JSON'; return; }
+    const lines = String(fd.get('track_lines') || '').split(',').map(s => s.trim()).filter(Boolean);
+    try {
+      if (isNew) {
+        await api('/api/library', { method: 'POST', body: JSON.stringify({
+          id: fd.get('id'), name: fd.get('name'), bundle_id: fd.get('bundle_id'), team_id: fd.get('team_id'),
+          check_kind: fd.get('check_kind'), check_url: fd.get('check_url'), repo: fd.get('repo'), asset: fd.get('asset'),
+          version_path: fd.get('version_path'), download_url: fd.get('download_url'),
+          track: fd.get('track'), track_line: fd.get('track_line'), track_lines: lines,
+          app_name: fd.get('app_name'), crate_json: crate
+        })});
+      } else {
+        const recipe = Object.assign({}, r, {
+          name: fd.get('name'), bundle_id: fd.get('bundle_id'), team_id: fd.get('team_id'),
+          retain: Number(fd.get('retain') || 0),
+          check: Object.assign({}, c, { kind: fd.get('check_kind'), url: fd.get('check_url'), repo: fd.get('repo'), asset: fd.get('asset'), version: fd.get('version_path') }),
+          download: Object.assign({}, r.download || {}, { url: fd.get('download_url') }),
+          track: { within: fd.get('track'), line: fd.get('track_line'), lines: lines }
+        });
+        await api('/api/library/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify({ recipe, crate_json: crate, app_name: fd.get('app_name') }) });
+      }
+      location.hash = '#/library';
+    } catch (err) {
+      document.getElementById('lib-error').textContent = err.message;
+    }
+  };
+}
+
+let jobStream;
+function watchJobs() {
+  if (jobStream) return;
+  jobStream = new EventSource('/api/jobs/stream');
+  jobStream.onmessage = () => {
+    const hash = location.hash.replace(/^#\/?/, '') || 'products';
+    if (hash === 'jobs' || hash.startsWith('jobs/')) renderJobs().catch(() => {});
+  };
+}
+
+async function renderJobs() {
+  watchJobs();
+  const data = await api('/api/jobs');
+  app.innerHTML = `<div class="card"><h2>Jobs</h2>
+    ${(data.jobs || []).map(j => `<div class="card"><div class="row"><strong>${esc(j.kind)}</strong> ${esc(j.product || 'all')} <span class="muted">${esc(j.status)}</span><span class="muted job-times">${esc(jobTimes(j))}</span></div><pre>${esc(j.log || j.error || '')}</pre></div>`).join('') || '<p class="muted">No jobs yet.</p>'}
+  </div>`;
+}
+
+async function renderConfig() {
+  const data = await api('/api/config');
+  const c = data.config || {};
+  const locked = data.managed ? 'disabled' : '';
+  app.innerHTML = `<form class="card" id="cfg-form">
+    <h2>Config</h2>
+    ${data.managed ? `<p class="muted">Forced by managed preferences ${esc(data.managed_domain || '')}.</p>` : ''}
+    <div class="grid">
+      <div><label>Config file</label><input name="config_file" value="${esc(c.config_file || '')}" ${locked}></div>
+      <div><label>Config dir</label><input name="config_dir" value="${esc(c.config_dir || '')}" ${locked}></div>
+      <div><label>Listen address</label><input name="listen_addr" value="${esc((c.server||{}).listen_addr || '')}" ${locked}></div>
+      <div><label>Public URL</label><input name="public_url" value="${esc((c.server||{}).public_url || '')}" ${locked}></div>
+      <div><label>Library</label><input name="library" value="${esc(c.library || '')}" ${locked}></div>
+      <div><label>Home</label><input name="home" value="${esc(c.home || '')}" ${locked}></div>
+      <div><label>crate binary</label><input name="crate" value="${esc(c.crate || '')}" ${locked}></div>
+      <div><label>GitHub token ${data.github_token_set ? '(set)' : ''}</label><input name="github_token" type="password" placeholder="leave blank to keep" ${locked}></div>
+      <div><label>Check interval</label><input name="check_interval" value="${esc((c.schedule||{}).check_interval || '')}" ${locked}></div>
+      <div><label>Auto build</label><select name="auto_build" ${locked}><option value="true" ${(c.schedule||{}).auto_build?'selected':''}>true</option><option value="false" ${!(c.schedule||{}).auto_build?'selected':''}>false</option></select></div>
+    </div>
+    <p class="muted">Listen address and TLS need a restart. Next check ${fmt((data.schedule||{}).next_run)}</p>
+    ${data.managed ? '' : adminButtons('<button type="submit">Save</button>')}
+    <p class="muted" id="cfg-msg"></p>
+  </form>`;
+  document.getElementById('cfg-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const body = {
+      server: { listen_addr: fd.get('listen_addr'), public_url: fd.get('public_url') },
+      library: fd.get('library'), home: fd.get('home'), crate: fd.get('crate'),
+      schedule: { check_interval: fd.get('check_interval'), auto_build: fd.get('auto_build') === 'true' }
+    };
+    if (fd.get('github_token')) body.github_token = fd.get('github_token');
+    const saved = await api('/api/config', { method: 'PUT', body: JSON.stringify(body) });
+    document.getElementById('cfg-msg').textContent = saved.restart_required ? 'Saved. Restart to apply listen/TLS.' : 'Saved.';
+  };
+}
+
+async function renderUsers() {
+  if (!state.admin) { app.innerHTML = '<div class="card">Admin only.</div>'; return; }
+  const data = await api('/api/users');
+  app.innerHTML = `<div class="card"><h2>Users</h2>
+    <table><thead><tr><th>Username</th><th>Role</th><th></th></tr></thead><tbody>
+    ${(data.users || []).map(u => `<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td><button class="secondary" data-deluser="${esc(u.username)}">Delete</button></td></tr>`).join('')}
+    </tbody></table>
+    <form id="user-form" class="grid" style="margin-top:1rem">
+      <div><label>Username</label><input name="username" required></div>
+      <div><label>Password</label><input name="password" type="password" required></div>
+      <div><label>Role</label><select name="role"><option>readonly</option><option>admin</option></select></div>
+      <div><label>&nbsp;</label><button>Add user</button></div>
+    </form></div>`;
+  document.getElementById('user-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    await api('/api/users', { method: 'POST', body: JSON.stringify({ username: fd.get('username'), password: fd.get('password'), role: fd.get('role') }) });
+    renderUsers();
+  };
+  document.querySelectorAll('[data-deluser]').forEach(btn => btn.onclick = async () => {
+    await api('/api/users/' + encodeURIComponent(btn.dataset.deluser), { method: 'DELETE' });
+    renderUsers();
+  });
+}
+
+function bindJobs() {
+  const checkAll = document.getElementById('check-all');
+  const buildAll = document.getElementById('build-all');
+  if (checkAll) checkAll.onclick = () => startJob('/api/jobs/check', {});
+  if (buildAll) buildAll.onclick = () => startJob('/api/jobs/build', {});
+  document.querySelectorAll('[data-check]').forEach(btn => btn.onclick = () => startJob('/api/jobs/check', { id: btn.dataset.check }));
+  document.querySelectorAll('[data-build]').forEach(btn => btn.onclick = () => startJob('/api/jobs/build', { id: btn.dataset.build }));
+}
+
+async function startJob(path, body) {
+  await api(path, { method: 'POST', body: JSON.stringify(body) });
+  location.hash = '#/jobs';
+}
+
+function fmt(v) { return v ? new Date(v).toISOString().replace('.000Z','Z') : '-'; }
+function jobFmt(v) { return v ? new Date(v).toISOString().replace(/\.\d+Z$/, 'Z') : '-'; }
+function jobTimes(j) {
+  const start = jobFmt(j.started_at);
+  if (!j.ended_at) return 'started ' + start;
+  const ms = Date.parse(j.ended_at) - Date.parse(j.started_at);
+  return 'started ' + start + ' · ended ' + jobFmt(j.ended_at) + ' · ' + fmtDur(ms);
+}
+function fmtDur(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '-';
+  if (ms < 1000) return ms + 'ms';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return s + 's';
+  return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+}
+function signed(insp) { if (!insp) return '-'; if (insp.signed === true) return 'yes'; if (insp.signed === false) return 'no'; return insp.status || '-'; }
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+async function boot() {
+  try {
+    state.me = await api('/api/auth/me');
+    state.admin = state.me.role === 'admin';
+    document.getElementById('who').textContent = state.me.username + ' · ' + state.me.role;
+    document.getElementById('nav-users').classList.toggle('hidden', !state.admin);
+    hideLogin();
+    await route();
+  } catch (err) {
+    showLogin();
+  }
+}
+window.addEventListener('hashchange', () => route().catch(() => {}));
+boot();
+</script>
+</body>
+</html>

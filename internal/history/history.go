@@ -188,6 +188,20 @@ func (f *File) RecordInspect(version, path string, insp Inspect) {
 	}
 }
 
+// ReplacePath rewrites a stored PKG path after a rename.
+func (f *File) ReplacePath(oldPath, newPath string) {
+	if oldPath == "" || oldPath == newPath {
+		return
+	}
+	for i := range f.Versions {
+		for j := range f.Versions[i].Builds {
+			if f.Versions[i].Builds[j].Path == oldPath {
+				f.Versions[i].Builds[j].Path = newPath
+			}
+		}
+	}
+}
+
 // RecordRemoved marks the local PKG as cleaned up and keeps the stats.
 func (f *File) RecordRemoved(version, path string, now time.Time) {
 	v := f.version(version)

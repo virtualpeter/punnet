@@ -6,10 +6,14 @@ punnet-darwin-arm64
 *.exe
 *.test
 *.out
+/dist/
+virtualpete.punnet.cli-*.pkg
+*-unsigned.pkg
 
 # Generated hint indexes and local watch state
 /hints/
 *.db
+/config.yaml
 
 # Dependency directories
 vendor/

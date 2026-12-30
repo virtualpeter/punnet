@@ -1,0 +1,327 @@
+package httpapi
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"punnet/internal/artifact"
+	"punnet/internal/auth"
+	"punnet/internal/config"
+	"punnet/internal/state"
+)
+
+func testServer(t *testing.T, authOn bool) (*Server, string, string) {
+	t.Helper()
+	home := t.TempDir()
+	lib := t.TempDir()
+	product := filepath.Join(lib, "demo")
+	if err := os.Mkdir(product, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recipeJSON := `{"id":"demo","name":"Demo","check":{"kind":"json","url":"https://example.com","version":"v"}}`
+	if err := os.WriteFile(filepath.Join(product, "recipe.json"), []byte(recipeJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(product, "crate.json"), []byte(`{"com.example.demo":{"app":"{url}"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pkgDir := filepath.Join(home, "pkgs")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pkg := filepath.Join(pkgDir, "demo-1.2.3.pkg")
+	payload := bytes.Repeat([]byte("PKGDATA-"), 64)
+	if err := os.WriteFile(pkg, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum, size, err := artifact.HashFile(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	man := &artifact.Manifest{ID: "demo", Version: "1.2.3", Pkg: pkg, Origin: "vendor", SHA256: sum, Size: size}
+	if err := man.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st := &state.File{Products: map[string]state.Record{
+		"demo": {Version: "1.2.3", BuiltVersion: "1.2.3", BuiltPath: pkg},
+	}}
+	if err := st.Save(home); err != nil {
+		t.Fatal(err)
+	}
+	if authOn {
+		hash, err := auth.HashPassword("secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		users := &auth.File{}
+		users.Upsert(auth.User{Username: "admin", PasswordHash: hash, Role: auth.RoleAdmin})
+		ro, _ := auth.HashPassword("reader")
+		users.Upsert(auth.User{Username: "reader", PasswordHash: ro, Role: auth.RoleReadonly})
+		if err := users.Save(home); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Defaults()
+	cfg.Library = lib
+	cfg.Home = home
+	cfg.Auth.Enabled = authOn
+	cfg.Auth.SigningKey = "0123456789abcdef0123456789abcdef"
+	cfg.Server.ListenAddr = "127.0.0.1:0"
+	srv, err := New(cfg, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv, home, string(payload)
+}
+
+func TestHealthAndPublicRepo(t *testing.T) {
+	srv, _, payload := testServer(t, true)
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != 200 {
+		t.Fatalf("health %d", rec.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/repo/catalog.json", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("catalog %d %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip catalog, headers %v", rec.Header())
+	}
+	zr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(zr)
+	if !strings.Contains(string(body), `"demo"`) {
+		t.Fatalf("catalog body %s", body)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/repo/pkgs/demo-1.2.3.pkg", nil))
+	if rec.Code != 200 {
+		t.Fatalf("pkg %d", rec.Code)
+	}
+	if rec.Header().Get("ETag") == "" || rec.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("missing etag/ranges: %v", rec.Header())
+	}
+	if rec.Header().Get("Content-Encoding") == "gzip" {
+		t.Fatal("pkg must not be gzipped")
+	}
+	etag := rec.Header().Get("ETag")
+
+	req = httptest.NewRequest(http.MethodGet, "/repo/pkgs/demo-1.2.3.pkg", nil)
+	req.Header.Set("Range", "bytes=0-6")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("range status %d", rec.Code)
+	}
+	if rec.Body.String() != payload[:7] {
+		t.Fatalf("range body %q", rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/repo/demo/latest.pkg", nil)
+	req.Header.Set("If-None-Match", etag)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("if-none-match %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/repo/pkgs/demo-1.2.3.pkg", nil))
+	if rec.Code != 200 {
+		t.Fatalf("head %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/repo/demo/latest.json", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("sidecar %d", rec.Code)
+	}
+	if rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip sidecar, headers %v", rec.Header())
+	}
+	if rec.Header().Get("ETag") == "" {
+		t.Fatal("sidecar missing etag")
+	}
+}
+
+func TestAuthRoles(t *testing.T) {
+	srv, _, _ := testServer(t, true)
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth status %d", rec.Code)
+	}
+
+	login := func(user, pass string) *http.Cookie {
+		body, _ := json.Marshal(map[string]string{"username": user, "password": pass})
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("login %s: %d %s", user, rec.Code, rec.Body.String())
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == auth.CookieName {
+				return c
+			}
+		}
+		t.Fatal("missing cookie")
+		return nil
+	}
+
+	admin := login("admin", "secret")
+	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req.AddCookie(admin)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("admin status %d %s", rec.Code, rec.Body.String())
+	}
+
+	reader := login("reader", "reader")
+	req = httptest.NewRequest(http.MethodPost, "/api/jobs/check", bytes.NewReader([]byte(`{}`)))
+	req.AddCookie(reader)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("readonly mutate %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/ui/", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Punnet") {
+		t.Fatalf("ui %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `/ui/icon.png`) {
+		t.Fatal("ui missing icon")
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/ui/icon.png", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/png" || rec.Body.Len() < 8 {
+		t.Fatalf("icon %d %s %d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/favicon.ico", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("favicon %d %s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+
+	body, _ := json.Marshal(map[string]string{"username": "admin", "password": "secret"})
+	req = httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("bearer login %d", rec.Code)
+	}
+	var loginResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &loginResp); err != nil || loginResp.AccessToken == "" {
+		t.Fatalf("token %s", rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req.Header.Set("Authorization", "Bearer "+loginResp.AccessToken)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("bearer status %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestScheduleAPI(t *testing.T) {
+	srv, _, _ := testServer(t, false)
+	h := srv.Handler()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/schedule", nil))
+	if rec.Code != 200 {
+		t.Fatalf("schedule %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"auto_build"`) {
+		t.Fatalf("schedule body %s", rec.Body.String())
+	}
+}
+
+func TestLibraryAPI(t *testing.T) {
+	srv, _, _ := testServer(t, false)
+	h := srv.Handler()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/library", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "demo") {
+		t.Fatalf("library %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestJobsPersistAcrossRestart(t *testing.T) {
+	srv, home, _ := testServer(t, false)
+	h := srv.Handler()
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs/prune", bytes.NewReader([]byte(`{}`)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start prune %d %s", rec.Code, rec.Body.String())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/jobs", nil))
+		if rec.Code != 200 {
+			t.Fatalf("jobs %d %s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), `"status":"ok"`) || strings.Contains(rec.Body.String(), `"status":"error"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job still running: %s", rec.Body.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cfg := config.Defaults()
+	cfg.Library = srv.cfg().Library
+	cfg.Home = home
+	cfg.Auth.Enabled = false
+	restarted, err := New(cfg, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	restarted.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/jobs", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"kind":"prune"`) {
+		t.Fatalf("restart jobs %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, "jobs.json")); err != nil {
+		t.Fatal(err)
+	}
+}

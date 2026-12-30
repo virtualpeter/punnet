@@ -4,13 +4,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
-	"punnet/internal/hints"
+	"punnet/internal/ops"
 	"punnet/internal/recipe"
-	"punnet/internal/state"
-	"punnet/internal/track"
 )
 
 type stringList []string
@@ -62,203 +59,66 @@ func cmdAdd(cfg config, args []string) error {
 		} else if fs.NArg() > 1 {
 			return fmt.Errorf("usage: punnet add [id] --from-hint source:id")
 		}
-		return addFromHint(cfg, id, *fromHint, *appName, *packageID, *force, *trackWithin, *trackLine, parseTrackLines(*trackLines))
+		return printAdded(cfg, ops.AddOpts{
+			ID:         id,
+			FromHint:   *fromHint,
+			AppName:    *appName,
+			PackageID:  *packageID,
+			Force:      *force,
+			Track:      *trackWithin,
+			TrackLine:  *trackLine,
+			TrackLines: parseTrackLines(*trackLines),
+		})
 	}
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: punnet add <id> --name NAME --check KIND [options]")
 	}
 	id := fs.Arg(0)
-	if *checkKind == "" && *name == "" {
-		return addNamed(cfg, id, *appName, *packageID, *force, *trackWithin, *trackLine, parseTrackLines(*trackLines))
-	}
-	if recipe.Exists(cfg.library, id) && !*force {
-		return fmt.Errorf("%s already exists; use --force to overwrite or punnet set", id)
-	}
-	r := &recipe.Recipe{
-		ID:       id,
-		Name:     *name,
-		BundleID: *bundleID,
-		TeamID:   *teamID,
-		Homepage: *homepage,
-		Check: recipe.Check{
-			Kind:          *checkKind,
-			URL:           *checkURL,
-			Repo:          *repo,
-			Asset:         *asset,
-			Version:       *versionPath,
-			Download:      *downloadPath,
-			VersionKey:    *versionKey,
-			DownloadKey:   *downloadKey,
-			VersionRegex:  *versionRegex,
-			DownloadRegex: *downloadRegex,
-		},
-		Download: recipe.Download{URL: *downloadURL},
-		Track:    recipe.Track{Within: *trackWithin, Line: *trackLine, Lines: parseTrackLines(*trackLines)},
-	}
 	rew, err := parseRewrites(rewrites)
 	if err != nil {
 		return err
 	}
-	r.Download.Rewrite = rew
-	if err := validateCheck(r); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(cfg.library, 0o755); err != nil {
-		return err
-	}
-	if err := r.Save(cfg.library); err != nil {
-		return err
-	}
-	pkgID := *packageID
-	if pkgID == "" {
-		pkgID = *bundleID
-	}
-	if pkgID == "" {
-		pkgID = id
-	}
-	var manifest any
-	if *appName != "" {
-		manifest = recipe.AppManifest(pkgID, *appName)
-	} else {
-		manifest = recipe.PassthroughManifest(pkgID)
-	}
-	if err := recipe.WriteCrateJSON(r.Dir, manifest); err != nil {
-		return err
-	}
-	fmt.Printf("added %s\n", id)
-	return nil
+	return printAdded(cfg, ops.AddOpts{
+		ID:            id,
+		Name:          *name,
+		BundleID:      *bundleID,
+		TeamID:        *teamID,
+		Homepage:      *homepage,
+		CheckKind:     *checkKind,
+		CheckURL:      *checkURL,
+		Repo:          *repo,
+		Asset:         *asset,
+		VersionPath:   *versionPath,
+		DownloadPath:  *downloadPath,
+		VersionKey:    *versionKey,
+		DownloadKey:   *downloadKey,
+		VersionRegex:  *versionRegex,
+		DownloadRegex: *downloadRegex,
+		DownloadURL:   *downloadURL,
+		PackageID:     *packageID,
+		AppName:       *appName,
+		Force:         *force,
+		Track:         *trackWithin,
+		TrackLine:     *trackLine,
+		TrackLines:    parseTrackLines(*trackLines),
+		Rewrites:      rew,
+	})
 }
 
-func addNamed(cfg config, name, appName, packageID string, force bool, trackWithin, trackLine string, trackLines []string) error {
-	indexes, err := loadHintIndexes(cfg)
+func printAdded(cfg config, opts ops.AddOpts) error {
+	r, err := cfg.engine().Add(opts)
 	if err != nil {
-		return err
-	}
-	matches := hints.Search(indexes, name)
-	if len(matches) == 0 {
-		return fmt.Errorf("no hints matched %q; run punnet search %s, or punnet add %s --name NAME --check KIND", name, name, hints.LibraryID(hints.Item{ID: name, Name: name}))
-	}
-	groups := hints.GroupMatches(matches)
-	best := groups[0]
-	if len(trackLines) == 0 {
-		trackLines = hints.DefaultLines(best)
-	}
-	if promo, ok := hints.PromoteFamily(best.Best, hints.FamilyMembers(indexes, best.Best), "", trackLines); ok {
-		return savePromoted(cfg, promo, appName, packageID, force, trackWithin, trackLine, best.Members)
-	}
-	return addFromHint(cfg, "", best.Best.Source+":"+best.Best.ID, appName, packageID, force, trackWithin, trackLine, trackLines)
-}
-
-func loadHintIndexes(cfg config) (map[string]*hints.Index, error) {
-	indexes, err := hints.LoadAll(cfg.home)
-	if err != nil {
-		return nil, err
-	}
-	if hints.NeedsImport(indexes) {
-		if err := importMissingHints(cfg, indexes); err != nil && hints.Empty(indexes) {
-			return nil, err
-		}
-		indexes, err = hints.LoadAll(cfg.home)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return indexes, nil
-}
-
-func addFromHint(cfg config, id, ref, appName, packageID string, force bool, trackWithin, trackLine string, trackLines []string) error {
-	source, hintID, err := hints.ParseRef(ref)
-	if err != nil {
-		return err
-	}
-	indexes, err := loadHintIndexes(cfg)
-	if err != nil {
-		return err
-	}
-	item, ok := indexes[source].Get(hintID)
-	if !ok {
-		return fmt.Errorf("hint %s not found; run punnet search <name>", ref)
-	}
-	members := hints.FamilyMembers(indexes, item)
-	if len(trackLines) == 0 {
-		trackLines = hints.DefaultLines(hints.Group{Key: hints.FamilyKey(item), Lines: hints.FamilyLines(members), Best: item, Members: members})
-	}
-	if promo, ok := hints.PromoteFamily(item, members, id, trackLines); ok {
-		return savePromoted(cfg, promo, appName, packageID, force, trackWithin, trackLine, members)
-	}
-	promo, err := hints.Promote(cfg.client, item, id)
-	if err != nil {
-		return err
-	}
-	r := promo.Recipe
-	for _, other := range hints.Related(indexes, item) {
-		if other.Name != "" && (r.Name == "" || r.Name == item.Name || strings.Contains(r.Name, "2019") || strings.HasPrefix(r.Name, "MS")) {
-			if strings.Contains(other.Name, " ") {
-				r.Name = other.Name
-			}
-		}
-		if promo.Incomplete {
-			if otherPromo, err := hints.Promote(cfg.client, other, r.ID); err == nil && !otherPromo.Incomplete {
-				otherPromo.Recipe.Name = r.Name
-				promo = otherPromo
-				r = otherPromo.Recipe
-			}
-		}
-	}
-	if promo.Incomplete {
-		return fmt.Errorf("%s cannot be added from %s: %s\nadd it with punnet add %s --name %q --check ...", r.ID, ref, promo.Reason, r.ID, r.Name)
-	}
-	return savePromoted(cfg, promo, appName, packageID, force, trackWithin, trackLine, nil)
-}
-
-func savePromoted(cfg config, promo hints.Promotion, appName, packageID string, force bool, trackWithin, trackLine string, members []hints.Item) error {
-	r := promo.Recipe
-	if recipe.Exists(cfg.library, r.ID) && !force {
-		return fmt.Errorf("%s already exists; use --force to overwrite or punnet set", r.ID)
-	}
-	if trackWithin != "" {
-		r.Track.Within = trackWithin
-	}
-	if trackLine != "" {
-		r.Track.Line = trackLine
-		r.Track.Lines = nil
-	}
-	if err := r.Validate(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(cfg.library, 0o755); err != nil {
-		return err
-	}
-	if err := r.Save(cfg.library); err != nil {
-		return err
-	}
-	pkgID := packageID
-	if pkgID == "" {
-		pkgID = r.BundleID
-	}
-	if pkgID == "" {
-		pkgID = r.ID
-	}
-	var manifest any
-	if appName != "" {
-		manifest = recipe.AppManifest(pkgID, appName)
-	} else {
-		manifest = recipe.PassthroughManifest(pkgID)
-	}
-	if err := recipe.WriteCrateJSON(r.Dir, manifest); err != nil {
 		return err
 	}
 	fmt.Printf("added %s\n", r.ID)
 	if len(r.Track.Lines) > 0 {
 		fmt.Printf("tracking majors: %s\n", strings.Join(r.Track.Lines, ", "))
-		if available := hints.FamilyLines(members); len(available) > len(r.Track.Lines) {
-			fmt.Printf("other majors: %s\n", strings.Join(available, ", "))
-			fmt.Printf("  punnet set %s --track-lines %s\n", r.ID, strings.Join(available, ","))
-		}
 	}
-	fmt.Println("See library state with: punnet status")
-	fmt.Printf("  punnet check --id %s\n", r.ID)
-	fmt.Printf("  punnet build --id %s\n", r.ID)
+	if opts.FromHint != "" || (opts.Name == "" && opts.CheckKind == "") {
+		fmt.Println("See library state with: punnet status")
+		fmt.Printf("  punnet check --id %s\n", r.ID)
+		fmt.Printf("  punnet build --id %s\n", r.ID)
+	}
 	return nil
 }
 
@@ -301,150 +161,42 @@ func cmdSet(cfg config, args []string) error {
 		return fmt.Errorf("usage: punnet set <id> [options]")
 	}
 	id := fs.Arg(0)
-	r, err := loadFamilyRecipe(cfg.library, id)
+	rew, err := parseRewrites(rewrites)
 	if err != nil {
 		return err
 	}
-	if *name != "" {
-		r.Name = *name
-	}
-	if *bundleID != "" {
-		r.BundleID = *bundleID
-	}
-	if *teamID != "" {
-		r.TeamID = *teamID
-	}
-	if *homepage != "" {
-		r.Homepage = *homepage
-	}
-	if *checkKind != "" {
-		r.Check.Kind = *checkKind
-	}
-	if *checkURL != "" {
-		r.Check.URL = *checkURL
-	}
-	if *repo != "" {
-		r.Check.Repo = *repo
-	}
-	if *asset != "" {
-		r.Check.Asset = *asset
-	}
-	if *versionPath != "" {
-		r.Check.Version = *versionPath
-	}
-	if *downloadPath != "" {
-		r.Check.Download = *downloadPath
-	}
-	if *versionKey != "" {
-		r.Check.VersionKey = *versionKey
-	}
-	if *downloadKey != "" {
-		r.Check.DownloadKey = *downloadKey
-	}
-	if *versionRegex != "" {
-		r.Check.VersionRegex = *versionRegex
-	}
-	if *downloadRegex != "" {
-		r.Check.DownloadRegex = *downloadRegex
-	}
-	if *downloadURL != "" {
-		r.Download.URL = *downloadURL
-	}
-	if len(rewrites) > 0 {
-		rew, err := parseRewrites(rewrites)
-		if err != nil {
-			return err
-		}
-		r.Download.Rewrite = rew
-	}
-	if *trackWithin != "" {
-		r.Track.Within = *trackWithin
-	}
-	if *trackLine != "" {
-		r.Track.Line = *trackLine
-		r.Track.Lines = nil
-	}
-	if *trackLines != "" {
-		r.Track.Lines = parseTrackLines(*trackLines)
-		r.Track.Line = ""
+	opts := ops.SetOpts{
+		Name:          *name,
+		BundleID:      *bundleID,
+		TeamID:        *teamID,
+		Homepage:      *homepage,
+		CheckKind:     *checkKind,
+		CheckURL:      *checkURL,
+		Repo:          *repo,
+		Asset:         *asset,
+		VersionPath:   *versionPath,
+		DownloadPath:  *downloadPath,
+		VersionKey:    *versionKey,
+		DownloadKey:   *downloadKey,
+		VersionRegex:  *versionRegex,
+		DownloadRegex: *downloadRegex,
+		DownloadURL:   *downloadURL,
+		PackageID:     *packageID,
+		AppName:       *appName,
+		Passthrough:   *passthrough,
+		Track:         *trackWithin,
+		TrackLine:     *trackLine,
+		TrackLines:    parseTrackLines(*trackLines),
+		Adopt:         *adopt,
+		Rewrites:      rew,
 	}
 	if *retainN >= 0 {
-		r.Retain = *retainN
+		opts.Retain = retainN
 	}
-	if *adopt {
-		if len(r.Track.Lines) > 0 {
-			return fmt.Errorf("%s maintains several lines; change them with --track-lines", r.ID)
-		}
-		st, err := state.Load(cfg.home)
-		if err != nil {
-			return err
-		}
-		rec, _ := st.Get(id)
-		next := rec.UpstreamVersion
-		if next == "" {
-			next = rec.Version
-		}
-		if next == "" {
-			return fmt.Errorf("%s has no checked version to adopt; run punnet check --id %s", id, id)
-		}
-		if r.Track.Within == "" || r.Track.Within == "latest" {
-			return fmt.Errorf("%s is tracking latest; set --track major, minor, or patch before --adopt", id)
-		}
-		r.Track.Line = track.Line(next, r.Track.Within)
-	}
-	if err := validateCheck(r); err != nil {
+	if _, err := cfg.engine().Set(id, opts); err != nil {
 		return err
-	}
-	if err := r.Validate(); err != nil {
-		return err
-	}
-	if err := r.Save(cfg.library); err != nil {
-		return err
-	}
-	if *packageID != "" || *appName != "" || *passthrough {
-		pkgID := *packageID
-		if pkgID == "" {
-			pkgID = r.BundleID
-		}
-		if pkgID == "" {
-			pkgID = r.ID
-		}
-		var manifest any
-		if *appName != "" {
-			manifest = recipe.AppManifest(pkgID, *appName)
-		} else {
-			manifest = recipe.PassthroughManifest(pkgID)
-		}
-		if err := recipe.WriteCrateJSON(r.Dir, manifest); err != nil {
-			return err
-		}
 	}
 	fmt.Printf("updated %s\n", id)
-	return nil
-}
-
-func validateCheck(r *recipe.Recipe) error {
-	switch r.Check.Kind {
-	case "github-releases":
-		if r.Check.Repo == "" {
-			return fmt.Errorf("github-releases needs --repo")
-		}
-	case "sparkle", "xml", "json", "http":
-		if r.Check.URL == "" {
-			return fmt.Errorf("%s needs --url", r.Check.Kind)
-		}
-	case "":
-		return fmt.Errorf("need --check")
-	}
-	if r.Check.Kind == "json" && r.Check.Version == "" {
-		return fmt.Errorf("json check needs --version-path")
-	}
-	if r.Check.Kind == "xml" && r.Check.VersionKey == "" && r.Check.Version == "" {
-		return fmt.Errorf("xml check needs --version-key")
-	}
-	if r.Check.Kind == "http" && r.Check.VersionRegex == "" && r.Check.Version == "" {
-		return fmt.Errorf("http check needs --version-regex")
-	}
 	return nil
 }
 
@@ -460,24 +212,6 @@ func parseTrackLines(raw string) []string {
 		}
 	}
 	return out
-}
-
-func loadFamilyRecipe(library, id string) (*recipe.Recipe, error) {
-	if recipe.Exists(library, id) {
-		return recipe.Load(filepath.Join(library, id, "recipe.json"))
-	}
-	lib, err := recipe.LoadLibrary(library)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range lib {
-		for _, inst := range r.Expand() {
-			if inst.ID == id {
-				return r, nil
-			}
-		}
-	}
-	return nil, fmt.Errorf("unknown product %q", id)
 }
 
 func parseRewrites(vals []string) ([]recipe.Rewrite, error) {

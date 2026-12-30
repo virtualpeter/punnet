@@ -1,0 +1,37 @@
+# Path defaults depend on the OS. Empty path keys use those defaults.
+# macOS:  ~/Library/Application Support/punnet/{config.yaml,config.d,library}
+#         system: /Library/Application Support/punnet/
+# Linux:  ~/.config/punnet/{config.yaml,config.d}  home ~/.local/share/punnet
+#         system: /etc/punnet/  home /var/lib/punnet  library /usr/share/punnet/library
+# Windows: %AppData%\punnet\  home %LocalAppData%\punnet
+#          system: %ProgramData%\punnet\
+#
+# Load order: OS defaults, config.yaml, config.d, environment, managed
+# preferences on macOS, then command-line flags.
+
+config_file: ""
+config_dir: ""
+
+server:
+  listen_addr: "127.0.0.1:8080"
+  public_url: ""
+  insecure_allow_without_auth: false
+
+tls:
+  enabled: false
+  cert_file: ""
+  key_file: ""
+
+library: ""
+home: ""
+crate: ""
+github_token: ""
+
+auth:
+  enabled: true
+  signing_key: ""
+  token_ttl: "12h"
+
+schedule:
+  check_interval: "6h"
+  auto_build: true

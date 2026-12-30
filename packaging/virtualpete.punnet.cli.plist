@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>config_file</key>
+	<string>/Library/Application Support/punnet/config.yaml</string>
+	<key>config_dir</key>
+	<string>/Library/Application Support/punnet/config.d</string>
+	<key>library</key>
+	<string>/Library/Application Support/punnet/library</string>
+	<key>home</key>
+	<string>/Library/Application Support/punnet</string>
+	<key>crate</key>
+	<string>/usr/local/bin/crate</string>
+	<key>github_token</key>
+	<string></string>
+	<key>server</key>
+	<dict>
+		<key>listen_addr</key>
+		<string>127.0.0.1:8080</string>
+		<key>public_url</key>
+		<string></string>
+		<key>insecure_allow_without_auth</key>
+		<false/>
+	</dict>
+	<key>tls</key>
+	<dict>
+		<key>enabled</key>
+		<false/>
+		<key>cert_file</key>
+		<string></string>
+		<key>key_file</key>
+		<string></string>
+	</dict>
+	<key>auth</key>
+	<dict>
+		<key>enabled</key>
+		<true/>
+		<key>signing_key</key>
+		<string></string>
+		<key>token_ttl</key>
+		<string>12h</string>
+	</dict>
+	<key>schedule</key>
+	<dict>
+		<key>check_interval</key>
+		<string>6h</string>
+		<key>auto_build</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

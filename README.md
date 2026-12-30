@@ -1,5 +1,7 @@
 # punnet
 
+<img src="internal/httpapi/ui/icon.png" width="96" alt="Punnet">
+
 punnet keeps the list of Mac apps you care about, watches for new versions, and builds PKGs with crate. Jamf runs the install and update.
 
 [applecrate](https://github.com/virtualpeter/applecrate) (`crate`) builds a `.pkg` from a known source. [buddy](https://github.com/virtualpeter/buddy) talks to Jamf.
@@ -14,7 +16,9 @@ cd punnet
 make build
 ```
 
-`punnet build` needs the `crate` binary on `PATH`, or set `CRATE` to its location.
+`make help` lists the other targets, including cross-builds, the MDM plist, and macOS packaging.
+
+`punnet build` uses `crate` from config, `--crate`, `PUNNET_CRATE` or `CRATE`, `PATH`, then the usual install locations such as `/usr/local/bin/crate`.
 
 ## Usage
 
@@ -60,6 +64,70 @@ punnet add amazon-corretto --track-lines 17,21,25
 `punnet prune` applies retention without building. The default is to keep the last 3 PKG+manifest pairs per product ID. `retain` on a recipe overrides that, and `punnet set <id> --retain N` writes it. Tracked lines such as `amazon-corretto-17` each keep their own last N. History files keep hash, size, origin, and signature stats after a PKG is tidied.
 
 GitHub release checks use `PUNNET_GITHUB_TOKEN` or `GITHUB_TOKEN` when set.
+
+## Config
+
+Every path has an OS default and a config key. Command-line flags override the loaded config.
+
+| Key | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| `config_file` | `~/Library/Application Support/punnet/config.yaml` | `~/.config/punnet/config.yaml` | `%AppData%\punnet\config.yaml` |
+| `config_dir` | `~/Library/Application Support/punnet/config.d` | `~/.config/punnet/config.d` | `%AppData%\punnet\config.d` |
+| `library` | `./library` when present, else Application Support | `./library` when present, else `/usr/share/punnet/library` | `./library` when present, else `%LocalAppData%\punnet\library` |
+| `home` | existing `~/.local/share/punnet`, else Application Support | `~/.local/share/punnet` | `%LocalAppData%\punnet` |
+| `crate` | `/usr/local/bin/crate` or Homebrew, else `PATH` | `/usr/local/bin/crate` or `/usr/bin/crate`, else `PATH` | `%ProgramData%\punnet\crate.exe` or Program Files, else `PATH` |
+
+System installs also read `/Library/Application Support/punnet/` on macOS, `/etc/punnet/` and `/var/lib/punnet` on Linux, and `%ProgramData%\punnet\` on Windows.
+
+Load order is OS defaults, discovered `config.yaml` files, `config.d` drop-ins in lexical order, environment variables, macOS managed preferences, then `--config`, `--config-dir`, `--library`, `--home`, `--crate`, and `--github-token`.
+
+```bash
+cp config.example.yaml config.yaml
+punnet --config config.yaml status
+punnet --crate /opt/crate/bin/crate build --id santa
+```
+
+On macOS, MDM can force the same keys through the application preference domain `virtualpete.punnet.cli`. punnet reads `/Library/Managed Preferences/virtualpete.punnet.cli.plist` and the matching user Managed Preferences file. Forced keys win over files and the environment. The dashboard cannot change a forced config.
+
+```bash
+make managed-plist
+```
+
+That writes `dist/virtualpete.punnet.cli.plist` for Jamf Application & Custom Settings. `punnet managed-plist` prints the current config as the same plist.
+
+## macOS package
+
+```bash
+make package
+make signed-package
+```
+
+The package installs `/usr/local/bin/punnet` and the system config under `/Library/Application Support/punnet/`. `make sign`, `make notarize`, and `make staple` follow the same Developer ID flow as crate.
+
+## Server
+
+`punnet serve` runs the dashboard, admin API, scheduler, and public package repo.
+
+```bash
+cp config.example.yaml config.yaml
+punnet serve --config config.yaml
+```
+
+The first start with auth enabled and no users prompts for an admin username and password, then exits. Start `punnet serve` again and open `http://127.0.0.1:8080/ui/`.
+
+Roles are `readonly` and `admin`. Readonly users can view products, history, jobs, config, and the library. Admin users can change config, edit the library, manage users, and run Check and Build.
+
+The dashboard can edit runtime settings, add or change library apps, and start a check or build. The scheduler checks the library on `schedule.check_interval` and, when `schedule.auto_build` is true, builds products whose checked version is not yet built.
+
+Jamf and other clients download packages from the public repo:
+
+```
+GET /repo/catalog.json
+GET /repo/pkgs/{bundle-id}-{version}.pkg
+GET /repo/{id}/latest.pkg
+```
+
+Versioned PKG URLs send a SHA-256 ETag, `Accept-Ranges: bytes`, and a long cache lifetime. `latest.pkg` is revalidated on each request. Catalog JSON, sidecar JSON, API JSON, and the dashboard are gzip-compressed when the client asks for it. PKG bodies are served as stored so Range requests and resume work.
 
 ## Library
 
@@ -110,22 +178,25 @@ Some products, such as Amazon Corretto, keep several majors in service at once. 
 
 `{line}` is replaced in the check, download, and `crate.json`. `punnet status` then shows `amazon-corretto-17`, `amazon-corretto-21`, and `amazon-corretto-25` as separate packages. `punnet build --id amazon-corretto` builds every listed line.
 
-By default punnet reads `./library` when that directory exists, otherwise `library` beside the `punnet` binary. Point at another recipe tree, including a separate library repo, with `PUNNET_LIBRARY`.
+By default punnet reads `./library` when that directory exists, otherwise `library` beside the `punnet` binary, otherwise the OS library path. Point at another recipe tree, including a separate library repo, with `library` in config, `--library`, or `PUNNET_LIBRARY`.
 
-Last seen versions, hint indexes, history, and built PKGs stay out of the library:
+Last seen versions, hint indexes, history, and built PKGs stay out of the library. On a Mac that already has `~/.local/share/punnet`, that directory stays the home:
 
 ```
 ~/.local/share/punnet/state.json
+~/.local/share/punnet/jobs.json
 ~/.local/share/punnet/hints/
 ~/.local/share/punnet/history/
 ~/.local/share/punnet/pkgs/
-~/.local/share/punnet/pkgs/santa-2026.11.pkg
-~/.local/share/punnet/pkgs/santa-2026.11.json
+~/.local/share/punnet/pkgs/com.northpolesec.santa-2026.11.pkg
+~/.local/share/punnet/pkgs/com.northpolesec.santa-2026.11.json
 ```
 
-`state.json` is the current watch snapshot. `history/<id>.json` is the durable timeline for one product ID. Each PKG can have a sidecar manifest with origin, hash, size, inspect results, and a reserved `scan` object for later enterprise checks.
+A new macOS install uses `~/Library/Application Support/punnet`. Linux uses `~/.local/share/punnet`. Windows uses `%LocalAppData%\punnet`.
 
-Override that directory with `PUNNET_HOME`.
+`state.json` is the current watch snapshot. `jobs.json` is the dashboard job history, including logs, and survives a `punnet serve` restart. A job that was still running is marked interrupted. `history/<id>.json` is the durable timeline for one product ID. Each PKG can have a sidecar manifest with origin, hash, size, inspect results, and a reserved `scan` object for later enterprise checks.
+
+Override that directory with `home` in config, `--home`, or `PUNNET_HOME`.
 
 Check kinds are `github-releases`, `sparkle`, `xml`, `json`, and `http`.
 
@@ -133,7 +204,7 @@ Company Portal is watched from Microsoft AutoUpdate XML, which is the vendor fee
 
 ## Later
 
-Dashboard history charts, virus scanning, and JCDS upload through buddy come after this slice.
+Richer history charts, virus scanning, and JCDS upload through buddy come after this slice.
 
 ## License
 

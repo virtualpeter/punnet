@@ -29,7 +29,7 @@ type localPkg struct {
 
 // Prune deletes older PKG and sidecar files for one product ID.
 // History keeps the build stats and records removed_at.
-func Prune(home, pkgDir string, r *recipe.Recipe, ids []string, now time.Time) ([]string, error) {
+func Prune(home, pkgDir string, r *recipe.Recipe, stems []string, now time.Time) ([]string, error) {
 	if r == nil {
 		return nil, nil
 	}
@@ -37,13 +37,13 @@ func Prune(home, pkgDir string, r *recipe.Recipe, ids []string, now time.Time) (
 	if keep < 1 {
 		keep = 1
 	}
-	paths, err := artifact.List(pkgDir, r.ID, ids)
+	paths, err := artifact.List(pkgDir, r, stems)
 	if err != nil {
 		return nil, err
 	}
 	items := make([]localPkg, 0, len(paths))
 	for _, path := range paths {
-		_, version, ok := artifact.ParseName(filepath.Base(path), ids)
+		_, version, ok := artifact.ParseName(filepath.Base(path), stems)
 		if !ok {
 			continue
 		}
