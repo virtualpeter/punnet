@@ -13,23 +13,30 @@ const (
 	SourceHomebrew      = "homebrew"
 	SourceInstallomator = "installomator"
 	SourceAutoPkg       = "autopkg"
+
+	// InstallomatorParserVersion is stored in meta so catalogs reimport after parser changes.
+	InstallomatorParserVersion = "2"
+	installomatorParserMeta    = "installomator_parser"
 )
 
 // Item is one product hint from a community catalog.
 type Item struct {
-	Source    string `json:"source"`
-	ID        string `json:"id"`
-	Name      string `json:"name,omitempty"`
-	Version   string `json:"version,omitempty"`
-	URL       string `json:"url,omitempty"`
-	Homepage  string `json:"homepage,omitempty"`
-	TeamID    string `json:"team_id,omitempty"`
-	Type      string `json:"type,omitempty"`
-	CheckKind string `json:"check_kind,omitempty"`
-	CheckURL  string `json:"check_url,omitempty"`
-	Repo      string `json:"repo,omitempty"`
-	Computed  bool   `json:"computed,omitempty"`
-	Notes     string `json:"notes,omitempty"`
+	Source       string `json:"source"`
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	Version      string `json:"version,omitempty"`
+	URL          string `json:"url,omitempty"`
+	Homepage     string `json:"homepage,omitempty"`
+	TeamID       string `json:"team_id,omitempty"`
+	Type         string `json:"type,omitempty"`
+	CheckKind    string `json:"check_kind,omitempty"`
+	CheckURL     string `json:"check_url,omitempty"`
+	Repo         string `json:"repo,omitempty"`
+	VersionKey   string `json:"version_key,omitempty"`
+	VersionPath  string `json:"version_path,omitempty"`
+	VersionRegex string `json:"version_regex,omitempty"`
+	Computed     bool   `json:"computed,omitempty"`
+	Notes        string `json:"notes,omitempty"`
 }
 
 // Index is one imported catalog snapshot.
@@ -63,7 +70,7 @@ func Load(home, source string) (*Index, error) {
 	} else if err != sql.ErrNoRows {
 		return nil, err
 	}
-	rows, err := db.SQL.Query(`SELECT id, name, version, url, homepage, team_id, type, check_kind, check_url, repo, computed, notes
+	rows, err := db.SQL.Query(`SELECT id, name, version, url, homepage, team_id, type, check_kind, check_url, repo, version_key, version_path, version_regex, computed, notes
 		FROM hint_items WHERE source = ?`, source)
 	if err != nil {
 		return nil, err
@@ -76,7 +83,7 @@ func Load(home, source string) (*Index, error) {
 		)
 		item.Source = source
 		if err := rows.Scan(&item.ID, &item.Name, &item.Version, &item.URL, &item.Homepage, &item.TeamID, &item.Type,
-			&item.CheckKind, &item.CheckURL, &item.Repo, &computed, &item.Notes); err != nil {
+			&item.CheckKind, &item.CheckURL, &item.Repo, &item.VersionKey, &item.VersionPath, &item.VersionRegex, &computed, &item.Notes); err != nil {
 			return nil, err
 		}
 		item.Computed = store.IntBool(computed)
@@ -131,15 +138,21 @@ func (idx *Index) Save(home string) error {
 			item.Source = idx.Source
 		}
 		if _, err := tx.Exec(`INSERT INTO hint_items (
-			source, id, name, version, url, homepage, team_id, type, check_kind, check_url, repo, computed, notes
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			source, id, name, version, url, homepage, team_id, type, check_kind, check_url, repo, version_key, version_path, version_regex, computed, notes
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			idx.Source, item.ID, item.Name, item.Version, item.URL, item.Homepage, item.TeamID, item.Type,
-			item.CheckKind, item.CheckURL, item.Repo, store.BoolInt(item.Computed), item.Notes,
+			item.CheckKind, item.CheckURL, item.Repo, item.VersionKey, item.VersionPath, item.VersionRegex, store.BoolInt(item.Computed), item.Notes,
 		); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if idx.Source == SourceInstallomator {
+		return db.SetMeta(installomatorParserMeta, InstallomatorParserVersion)
+	}
+	return nil
 }
 
 func (idx *Index) Sorted() []Item {

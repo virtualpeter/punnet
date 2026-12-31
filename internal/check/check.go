@@ -186,6 +186,49 @@ func listGitHub(client *fetch.Client, r *recipe.Recipe) ([]Result, error) {
 	return out, nil
 }
 
+// GitHubAssets lists asset names on the GitHub release for version.
+// matched is the subset whose names match assetPattern when it is set.
+func GitHubAssets(client *fetch.Client, repo, version, assetPattern string) (all, matched []string, err error) {
+	if repo == "" {
+		return nil, nil, fmt.Errorf("github-releases needs repo")
+	}
+	api := client.GitHubAPI
+	if api == "" {
+		api = "https://api.github.com"
+	}
+	endpoint := api + "/repos/" + repo + "/releases?per_page=20"
+	body, _, err := client.Get(endpoint)
+	if err != nil {
+		return nil, nil, err
+	}
+	var releases []githubRelease
+	if err := json.Unmarshal(body, &releases); err != nil {
+		return nil, nil, err
+	}
+	want := strings.TrimPrefix(version, "v")
+	var assetRe *regexp.Regexp
+	if assetPattern != "" {
+		assetRe, err = regexp.Compile(assetPattern)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, rel := range releases {
+		got := strings.TrimPrefix(rel.TagName, "v")
+		if version != "" && got != want && rel.TagName != version {
+			continue
+		}
+		for _, a := range rel.Assets {
+			all = append(all, a.Name)
+			if assetRe == nil || assetRe.MatchString(a.Name) {
+				matched = append(matched, a.Name)
+			}
+		}
+		return all, matched, nil
+	}
+	return nil, nil, fmt.Errorf("no GitHub release %s for %s", version, repo)
+}
+
 func listSparkle(client *fetch.Client, r *recipe.Recipe) ([]Result, error) {
 	if r.Check.URL == "" {
 		return nil, fmt.Errorf("sparkle needs url")
@@ -451,11 +494,19 @@ func checkHTTP(client *fetch.Client, r *recipe.Recipe) (Result, error) {
 	}
 	if version == "" {
 		decoded, _ := url.QueryUnescape(final)
-		v, err := applyRegex(decoded, pattern, "http version")
-		if err != nil {
-			return Result{}, fmt.Errorf("http check found no version in %s", final)
+		if v, err := applyRegex(decoded, pattern, "http version"); err == nil {
+			version = v
 		}
-		version = v
+	}
+	if version == "" {
+		if body, _, err := client.Get(u); err == nil {
+			if v, err := applyRegex(string(body), pattern, "http version"); err == nil {
+				version = v
+			}
+		}
+	}
+	if version == "" {
+		return Result{}, fmt.Errorf("http check found no version in %s", final)
 	}
 	return Result{Version: version, URL: final}, nil
 }

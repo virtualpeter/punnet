@@ -40,7 +40,7 @@ func (e *Engine) loadHintIndexes() (map[string]*hints.Index, error) {
 	if err != nil {
 		return nil, err
 	}
-	if hints.NeedsImport(indexes) {
+	if hints.NeedsImport(e.Home, indexes) {
 		if err := e.importMissingHints(indexes); err != nil && hints.Empty(indexes) {
 			return nil, err
 		}
@@ -62,7 +62,9 @@ func (e *Engine) importMissingHints(indexes map[string]*hints.Index) error {
 	for _, source := range []string{hints.SourceHomebrew, hints.SourceInstallomator, hints.SourceAutoPkg} {
 		if indexes != nil {
 			if idx := indexes[source]; idx != nil && !idx.FetchedAt.IsZero() {
-				continue
+				if source != hints.SourceInstallomator || !hints.InstallomatorParserStale(e.Home) {
+					continue
+				}
 			}
 		}
 		var (
@@ -111,7 +113,7 @@ func (e *Engine) Search(query string, refresh bool) ([]SearchHit, error) {
 	if err != nil {
 		return nil, err
 	}
-	if refresh || hints.NeedsImport(indexes) {
+	if refresh || hints.NeedsImport(e.Home, indexes) {
 		if err := e.withLock(func() error {
 			return e.importMissingHints(indexes)
 		}); err != nil && (refresh || hints.Empty(indexes)) {

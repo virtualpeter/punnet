@@ -1,6 +1,8 @@
 package hints
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -47,6 +49,93 @@ func TestPromoteInstallomatorGitHub(t *testing.T) {
 	}
 	if promo.Recipe.ID != "santa" || promo.Recipe.Check.Kind != "github-releases" {
 		t.Fatalf("recipe %#v", promo.Recipe)
+	}
+}
+
+func TestPromoteSuspiciousPackage(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join("..", "..", "testdata", "installomator", "fragments", "labels", "suspiciouspackage.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, ok := ParseInstallomatorLabel(body)
+	if !ok {
+		t.Fatal("parse failed")
+	}
+	promo, err := Promote(nil, item, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if promo.Incomplete {
+		t.Fatalf("unexpected incomplete: %s", promo.Reason)
+	}
+	if promo.Recipe.Check.Kind != "xml" {
+		t.Fatalf("kind %q", promo.Recipe.Check.Kind)
+	}
+	if promo.Recipe.Check.URL != "https://www.mothersruin.com/software/SuspiciousPackage/data/SuspiciousPackageVersionInfo.plist" {
+		t.Fatalf("check url %q", promo.Recipe.Check.URL)
+	}
+	if promo.Recipe.Check.VersionKey != "CFBundleShortVersionString" {
+		t.Fatalf("version key %q", promo.Recipe.Check.VersionKey)
+	}
+	if promo.Recipe.Download.URL != "https://mothersruin.com/software/downloads/SuspiciousPackage.dmg" {
+		t.Fatalf("download %q", promo.Recipe.Download.URL)
+	}
+}
+
+func TestPromoteFeedPlist(t *testing.T) {
+	promo, err := Promote(nil, Item{
+		Source:     SourceInstallomator,
+		ID:         "suspiciouspackage",
+		Name:       "Suspicious Package",
+		URL:        "https://mothersruin.com/software/downloads/SuspiciousPackage.dmg",
+		CheckKind:  "feed",
+		CheckURL:   "https://www.mothersruin.com/software/SuspiciousPackage/data/SuspiciousPackageVersionInfo.plist",
+		VersionKey: "CFBundleShortVersionString",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if promo.Incomplete || promo.Recipe.Check.Kind != "xml" {
+		t.Fatalf("promo %#v", promo)
+	}
+}
+
+func TestPromoteJSONHint(t *testing.T) {
+	promo, err := Promote(nil, Item{
+		Source:      SourceInstallomator,
+		ID:          "shottr",
+		Name:        "Shottr",
+		CheckKind:   "json",
+		CheckURL:    "https://shottr.cc/api/version.json",
+		VersionPath: "latestVersion",
+		Computed:    true,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if promo.Incomplete || promo.Recipe.Check.Kind != "json" || promo.Recipe.Check.Version != "latestVersion" {
+		t.Fatalf("promo %#v", promo)
+	}
+}
+
+func TestPromoteVersionTemplateDownload(t *testing.T) {
+	promo, err := Promote(nil, Item{
+		Source:    SourceInstallomator,
+		ID:        "nodejs",
+		Name:      "nodejs",
+		URL:       "https://nodejs.org/dist/{version}/node-{version}.pkg",
+		CheckKind: "json",
+		CheckURL:  "https://nodejs.org/dist/index.json",
+		Computed:  true,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if promo.Recipe.Download.URL != "https://nodejs.org/dist/{version}/node-{version}.pkg" {
+		t.Fatalf("download %q", promo.Recipe.Download.URL)
+	}
+	if !promo.Incomplete {
+		t.Fatal("expected incomplete json hint without a version path")
 	}
 }
 

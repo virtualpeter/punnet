@@ -51,21 +51,20 @@ func Promote(client *fetch.Client, item Item, id string) (Promotion, error) {
 	}
 	if item.CheckKind == "sparkle" && item.CheckURL != "" {
 		r.Check = recipe.Check{Kind: "sparkle", URL: item.CheckURL}
-		if item.URL != "" && !item.Computed {
-			r.Download.URL = item.URL
-		}
+		applyHintDownload(r, item)
 		return Promotion{Recipe: r}, nil
 	}
 	if item.CheckKind == "github-releases" && item.Repo != "" {
 		r.Check = recipe.Check{Kind: "github-releases", Repo: item.Repo}
 		return Promotion{Recipe: r}, nil
 	}
+	if promo, ok := promoteNativeCheck(r, item); ok {
+		return promo, nil
+	}
 	if promo, ok := promoteVendorHTTP(r, item); ok {
 		return promo, nil
 	}
-	if item.URL != "" && !item.Computed {
-		r.Download.URL = item.URL
-	}
+	applyHintDownload(r, item)
 	reason := "hint has no native version check"
 	if item.Source == SourceHomebrew {
 		reason = "Homebrew is a hint, not a version source"
@@ -74,6 +73,69 @@ func Promote(client *fetch.Client, item Item, id string) (Promotion, error) {
 		reason = "hint points at a vendor feed that still needs a native check"
 	}
 	return Promotion{Recipe: r, Incomplete: true, Reason: reason}, nil
+}
+
+func applyHintDownload(r *recipe.Recipe, item Item) {
+	if item.URL == "" {
+		return
+	}
+	if !item.Computed || strings.Contains(item.URL, "{version}") {
+		r.Download.URL = item.URL
+	}
+}
+
+func promoteNativeCheck(r *recipe.Recipe, item Item) (Promotion, bool) {
+	checkURL := item.CheckURL
+	if checkURL == "" {
+		return Promotion{}, false
+	}
+	kind := item.CheckKind
+	if kind == "" || kind == "feed" {
+		kind = classifyCheckURL(checkURL)
+	}
+	switch kind {
+	case "sparkle":
+		r.Check = recipe.Check{Kind: "sparkle", URL: checkURL}
+		applyHintDownload(r, item)
+		return Promotion{Recipe: r}, true
+	case "xml":
+		r.Check = recipe.Check{
+			Kind:         "xml",
+			URL:          checkURL,
+			VersionKey:   item.VersionKey,
+			VersionRegex: item.VersionRegex,
+		}
+		applyHintDownload(r, item)
+		if r.Check.VersionKey == "" {
+			return Promotion{Recipe: r, Incomplete: true, Reason: "hint points at a vendor feed that still needs a native check"}, true
+		}
+		return Promotion{Recipe: r}, true
+	case "json":
+		r.Check = recipe.Check{
+			Kind:         "json",
+			URL:          checkURL,
+			Version:      item.VersionPath,
+			VersionRegex: item.VersionRegex,
+		}
+		applyHintDownload(r, item)
+		if r.Check.Version == "" {
+			return Promotion{Recipe: r, Incomplete: true, Reason: "hint points at a vendor feed that still needs a native check"}, true
+		}
+		return Promotion{Recipe: r}, true
+	case "http":
+		r.Check = recipe.Check{
+			Kind:         "http",
+			URL:          checkURL,
+			VersionRegex: item.VersionRegex,
+		}
+		applyHintDownload(r, item)
+		if r.Check.VersionRegex == "" {
+			return Promotion{Recipe: r, Incomplete: true, Reason: "hint points at a vendor feed that still needs a native check"}, true
+		}
+		return Promotion{Recipe: r}, true
+	default:
+		return Promotion{}, false
+	}
 }
 
 func promoteMAU(client *fetch.Client, r *recipe.Recipe, item Item) (Promotion, bool, error) {

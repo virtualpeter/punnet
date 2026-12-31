@@ -90,8 +90,43 @@ func (db *DB) migrateSchema() error {
 	if _, err := db.SQL.Exec(schema); err != nil {
 		return fmt.Errorf("applying schema: %w", err)
 	}
+	if err := db.ensureHintColumns(); err != nil {
+		return err
+	}
 	_, err := db.SQL.Exec(`INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)`, schemaVersion)
 	return err
+}
+
+func (db *DB) ensureHintColumns() error {
+	rows, err := db.SQL.Query(`PRAGMA table_info(hint_items)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	have := map[string]bool{}
+	for rows.Next() {
+		var (
+			cid, notnull, pk int
+			name, ctype      string
+			dflt             sql.NullString
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		have[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, col := range []string{"version_key", "version_path", "version_regex"} {
+		if have[col] {
+			continue
+		}
+		if _, err := db.SQL.Exec(`ALTER TABLE hint_items ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("adding hint_items.%s: %w", col, err)
+		}
+	}
+	return nil
 }
 
 // FormatTime stores a timestamp, or empty for the zero value.

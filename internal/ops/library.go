@@ -31,6 +31,7 @@ type AddOpts struct {
 	VersionRegex  string           `json:"version_regex"`
 	DownloadRegex string           `json:"download_regex"`
 	DownloadURL   string           `json:"download_url"`
+	Published     string           `json:"published"`
 	PackageID     string           `json:"package_id"`
 	AppName       string           `json:"app_name"`
 	Force         bool             `json:"force"`
@@ -38,6 +39,7 @@ type AddOpts struct {
 	Track         string           `json:"track"`
 	TrackLine     string           `json:"track_line"`
 	TrackLines    []string         `json:"track_lines"`
+	Retain        int              `json:"retain"`
 	Rewrites      []recipe.Rewrite `json:"rewrites"`
 	CrateJSON     json.RawMessage  `json:"crate_json"`
 }
@@ -199,9 +201,11 @@ func (e *Engine) addLocked(opts AddOpts) (*recipe.Recipe, error) {
 			DownloadKey:   opts.DownloadKey,
 			VersionRegex:  opts.VersionRegex,
 			DownloadRegex: opts.DownloadRegex,
+			Published:     opts.Published,
 		},
 		Download: recipe.Download{URL: opts.DownloadURL, Rewrite: opts.Rewrites},
 		Track:    recipe.Track{Within: opts.Track, Line: opts.TrackLine, Lines: opts.TrackLines},
+		Retain:   opts.Retain,
 	}
 	if err := ValidateCheck(r); err != nil {
 		return nil, err
@@ -263,28 +267,74 @@ func (e *Engine) addNamed(name, appName, packageID string, force bool, trackWith
 }
 
 func (e *Engine) addFromHint(id, ref, appName, packageID string, force bool, trackWithin, trackLine string, trackLines []string) (*recipe.Recipe, error) {
-	source, hintID, err := hints.ParseRef(ref)
+	promo, err := e.promoteHint(id, ref, trackLines)
 	if err != nil {
 		return nil, err
+	}
+	if promo.Incomplete {
+		return nil, fmt.Errorf("%s cannot be added from %s: %s", promo.Recipe.ID, ref, promo.Reason)
+	}
+	return e.savePromoted(promo, appName, packageID, force, trackWithin, trackLine)
+}
+
+// HintPreview is a hint promotion that has not been saved to the library.
+type HintPreview struct {
+	Recipe     *recipe.Recipe  `json:"recipe"`
+	CrateJSON  json.RawMessage `json:"crate_json,omitempty"`
+	AppName    string          `json:"app_name,omitempty"`
+	Incomplete bool            `json:"incomplete,omitempty"`
+	Reason     string          `json:"reason,omitempty"`
+	TrackLines []string        `json:"track_lines,omitempty"`
+	FromHint   string          `json:"from_hint,omitempty"`
+}
+
+// PreviewHint promotes a hint into recipe fields without writing the library.
+func (e *Engine) PreviewHint(id, ref string, trackLines []string) (*HintPreview, error) {
+	promo, err := e.promoteHint(id, ref, trackLines)
+	if err != nil {
+		return nil, err
+	}
+	out := &HintPreview{
+		Recipe:     promo.Recipe,
+		AppName:    promo.AppName,
+		Incomplete: promo.Incomplete,
+		Reason:     promo.Reason,
+		FromHint:   ref,
+	}
+	if promo.Recipe != nil {
+		out.TrackLines = append([]string{}, promo.Recipe.Track.Lines...)
+		crate, err := suggestedCrate(promo.Recipe, promo.AppName)
+		if err != nil {
+			return nil, err
+		}
+		out.CrateJSON = crate
+	}
+	return out, nil
+}
+
+func (e *Engine) promoteHint(id, ref string, trackLines []string) (hints.Promotion, error) {
+	source, hintID, err := hints.ParseRef(ref)
+	if err != nil {
+		return hints.Promotion{}, err
 	}
 	indexes, err := e.loadHintIndexes()
 	if err != nil {
-		return nil, err
+		return hints.Promotion{}, err
 	}
 	item, ok := indexes[source].Get(hintID)
 	if !ok {
-		return nil, fmt.Errorf("hint %s not found; run search <name>", ref)
+		return hints.Promotion{}, fmt.Errorf("hint %s not found; run search <name>", ref)
 	}
 	members := hints.FamilyMembers(indexes, item)
 	if len(trackLines) == 0 {
 		trackLines = hints.DefaultLines(hints.Group{Key: hints.FamilyKey(item), Lines: hints.FamilyLines(members), Best: item, Members: members})
 	}
 	if promo, ok := hints.PromoteFamily(item, members, id, trackLines); ok {
-		return e.savePromoted(promo, appName, packageID, force, trackWithin, trackLine)
+		return promo, nil
 	}
 	promo, err := hints.Promote(e.client(), item, id)
 	if err != nil {
-		return nil, err
+		return hints.Promotion{}, err
 	}
 	r := promo.Recipe
 	for _, other := range hints.Related(indexes, item) {
@@ -301,10 +351,25 @@ func (e *Engine) addFromHint(id, ref, appName, packageID string, force bool, tra
 			}
 		}
 	}
-	if promo.Incomplete {
-		return nil, fmt.Errorf("%s cannot be added from %s: %s", r.ID, ref, promo.Reason)
+	return promo, nil
+}
+
+func suggestedCrate(r *recipe.Recipe, appName string) (json.RawMessage, error) {
+	pkgID := r.BundleID
+	if pkgID == "" {
+		pkgID = r.ID
 	}
-	return e.savePromoted(promo, appName, packageID, force, trackWithin, trackLine)
+	var manifest any
+	if appName != "" {
+		manifest = recipe.AppManifest(pkgID, appName)
+	} else {
+		manifest = recipe.PassthroughManifest(pkgID)
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 func (e *Engine) savePromoted(promo hints.Promotion, appName, packageID string, force bool, trackWithin, trackLine string) (*recipe.Recipe, error) {

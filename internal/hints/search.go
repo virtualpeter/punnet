@@ -4,6 +4,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"punnet/internal/store"
 )
 
 var stopWords = map[string]bool{
@@ -158,15 +160,33 @@ func Empty(indexes map[string]*Index) bool {
 	return true
 }
 
-// NeedsImport reports whether any catalog has never been imported.
-func NeedsImport(indexes map[string]*Index) bool {
+// NeedsImport reports whether any catalog has never been imported, or the
+// Installomator parser version stored in meta is stale.
+func NeedsImport(home string, indexes map[string]*Index) bool {
 	for _, source := range []string{SourceHomebrew, SourceInstallomator, SourceAutoPkg} {
 		idx := indexes[source]
 		if idx == nil || idx.FetchedAt.IsZero() {
 			return true
 		}
 	}
-	return false
+	return InstallomatorParserStale(home)
+}
+
+// InstallomatorParserStale reports whether stored Installomator hints were
+// parsed by an older parser.
+func InstallomatorParserStale(home string) bool {
+	if home == "" {
+		return false
+	}
+	db, err := store.Open(home)
+	if err != nil {
+		return false
+	}
+	v, err := db.Meta(installomatorParserMeta)
+	if err != nil {
+		return false
+	}
+	return v != InstallomatorParserVersion
 }
 
 // Related returns other hints that look like the same product.

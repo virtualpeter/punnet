@@ -16,6 +16,7 @@ import (
 	"punnet/internal/artifact"
 	"punnet/internal/auth"
 	"punnet/internal/config"
+	"punnet/internal/hints"
 	"punnet/internal/productlog"
 	"punnet/internal/state"
 	"punnet/internal/store"
@@ -530,5 +531,63 @@ func TestJobQueueAcceptsWhileRunning(t *testing.T) {
 	}
 	if len(logs.Runs) == 0 {
 		t.Fatal("missing product logs")
+	}
+}
+
+func TestHintPreviewAndProbeAPI(t *testing.T) {
+	srv, home, _ := testServer(t, false)
+	for _, source := range []string{hints.SourceHomebrew, hints.SourceInstallomator, hints.SourceAutoPkg} {
+		idx := &hints.Index{Source: source, FetchedAt: time.Now().UTC(), Items: map[string]hints.Item{}}
+		if source == hints.SourceInstallomator {
+			idx.Items["santa"] = hints.Item{
+				Source:    source,
+				ID:        "santa",
+				Name:      "Santa",
+				Repo:      "northpolesec/santa",
+				CheckKind: "github-releases",
+				URL:       "https://github.com/northpolesec/santa",
+			}
+		}
+		if source == hints.SourceHomebrew {
+			idx.Items["mystery"] = hints.Item{Source: source, ID: "mystery", Name: "Mystery App", URL: "https://example.com/mystery.dmg"}
+		}
+		if err := idx.Save(home); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"tag_name": "v2026.11",
+				"assets": []map[string]string{
+					{"name": "santa-2026.11.dmg", "browser_download_url": "https://example.com/santa-2026.11.dmg"},
+				},
+			},
+		})
+	}))
+	defer gh.Close()
+	t.Setenv("PUNNET_GITHUB_API", gh.URL)
+
+	h := srv.Handler()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/hints/preview", bytes.NewReader([]byte(`{"from_hint":"installomator:santa"}`)))
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"repo":"northpolesec/santa"`) {
+		t.Fatalf("preview %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/hints/preview", bytes.NewReader([]byte(`{"from_hint":"homebrew:mystery"}`)))
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"incomplete":true`) {
+		t.Fatalf("incomplete preview %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/library/probe", bytes.NewReader([]byte(`{"step":"release","recipe":{"id":"santa","name":"Santa","check":{"kind":"github-releases","repo":"northpolesec/santa"}}}`)))
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"version":"2026.11"`) {
+		t.Fatalf("probe %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -55,10 +55,16 @@
   input, select, textarea { width: 100%; padding: 0.4rem; border: 1px solid var(--border); border-radius: 0.4rem; background: var(--bg); color: var(--text); }
   textarea { min-height: 8rem; font-family: ui-monospace, monospace; font-size: 0.85rem; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.8rem; }
-  #login, #pkg-dialog { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; }
-  #login.show, #pkg-dialog.show { display: flex; }
+  #login, #pkg-dialog, #hint-dialog { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; }
+  #login.show, #pkg-dialog.show, #hint-dialog.show { display: flex; }
   #login .card { width: min(360px, 92vw); }
-  #pkg-dialog .card { width: min(640px, 92vw); max-height: 90vh; overflow: auto; }
+  #pkg-dialog .card, #hint-dialog .card { width: min(640px, 92vw); max-height: 90vh; overflow: auto; }
+  .setup-card h3 { margin: 0 0 0.6rem; }
+  .kind-fields.hidden, .asset-fields.hidden { display: none; }
+  .probe-result { margin-top: 0.6rem; }
+  .probe-result.ok { color: var(--ok); }
+  .probe-result.bad { color: var(--bad); }
+  #hint-reason:not(:empty) { color: var(--warn); }
   button.linkish { background: none; color: var(--accent); padding: 0; text-align: left; }
   .meta { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.35rem 0.7rem; }
   .meta dt { color: var(--muted); }
@@ -101,8 +107,18 @@
     <div id="pkg-dialog-body"></div>
   </div>
 </div>
+<div id="hint-dialog">
+  <div class="card">
+    <div class="row"><h2 style="margin:0">Search hints</h2><button type="button" class="secondary" id="hint-dialog-close" style="margin-left:auto">Close</button></div>
+    <div class="row" style="margin-top:0.8rem">
+      <input id="hint-dialog-q" placeholder="Product name" style="max-width:20rem">
+      <button type="button" id="hint-dialog-search">Search</button>
+    </div>
+    <div id="hint-dialog-hits" style="margin-top:0.8rem"></div>
+  </div>
+</div>
 <script>
-const state = { me: null, admin: false };
+const state = { me: null, admin: false, setupHint: '' };
 const app = document.getElementById('app');
 
 async function api(path, opts = {}) {
@@ -238,15 +254,24 @@ async function doSearch() {
   const q = document.getElementById('search-q').value;
   const data = await api('/api/search?q=' + encodeURIComponent(q));
   document.getElementById('search-hits').innerHTML = (data.hits || []).map(h =>
-    `<p>${esc(h.name)} <span class="muted">${esc(h.hint)}</span> ${adminButtons(`<button data-hint="${esc(h.source + ':' + h.id)}" data-key="${esc(h.key || '')}">Add</button>`)}</p>`
+    `<p>${esc(h.name)} <span class="muted">${esc(h.hint)}</span> ${adminButtons(`<button data-hint="${esc(h.source + ':' + h.id)}" data-key="${esc(h.key || '')}" data-lines="${esc((h.default_lines || []).join(','))}">Add</button>`)}</p>`
   ).join('') || '<p class="muted">No matches.</p>';
-  document.querySelectorAll('[data-hint]').forEach(btn => btn.onclick = async () => {
-    const body = btn.dataset.key && btn.dataset.key !== btn.dataset.hint ? { id: btn.dataset.key } : { from_hint: btn.dataset.hint };
-    if (btn.dataset.key && !btn.dataset.key.includes(':')) body.id = btn.dataset.key;
-    else body.from_hint = btn.dataset.hint;
-    await api('/api/library', { method: 'POST', body: JSON.stringify(body) });
-    renderProducts();
+  document.querySelectorAll('[data-hint]').forEach(btn => btn.onclick = () => {
+    openSetupFromHint(btn.dataset.hint, btn.dataset.key, btn.dataset.lines);
   });
+}
+
+function hintRef(hint, key) {
+  if (hint && hint.includes(':')) return hint;
+  if (key && key.includes(':')) return key;
+  return hint || key || '';
+}
+
+function openSetupFromHint(hint, key, lines) {
+  state.setupHint = hintRef(hint, key);
+  state.setupHintID = key && !key.includes(':') ? key : '';
+  state.setupHintLines = String(lines || '').split(',').map(s => s.trim()).filter(Boolean);
+  location.hash = '#/products/new';
 }
 
 async function renderProductEdit(id) {
@@ -256,63 +281,101 @@ async function renderProductEdit(id) {
     app.innerHTML = `<div class="card"><p class="muted">Library is forced by managed preferences ${esc(cfg.managed_domain || '')}.</p><p><a href="#/products">Back</a></p></div>`;
     return;
   }
-  const item = isNew ? { recipe: { check: {}, download: {}, track: {} }, crate_json: {} } : await api('/api/library/' + encodeURIComponent(id));
+  const item = isNew ? { recipe: { check: { kind: 'github-releases' }, download: {}, track: {} }, crate_json: {} } : await api('/api/library/' + encodeURIComponent(id));
   const r = item.recipe || {};
   const c = r.check || {};
   const back = isNew ? '#/products' : '#/products/' + encodeURIComponent(id);
-  app.innerHTML = `<form class="card" id="lib-form">
-    <h2>${isNew ? 'Add product' : 'Edit ' + esc(r.name || r.id)}</h2>
-    <div class="grid">
-      <div><label>ID</label><input name="id" value="${esc(r.id || '')}" ${isNew ? '' : 'readonly'}></div>
-      <div><label>Name</label><input name="name" value="${esc(r.name || '')}"></div>
-      <div><label>Bundle ID</label><input name="bundle_id" value="${esc(r.bundle_id || '')}"></div>
-      <div><label>Team ID</label><input name="team_id" value="${esc(r.team_id || '')}"></div>
-      <div><label>Check kind</label><select name="check_kind">${['github-releases','sparkle','xml','json','http'].map(k => `<option ${c.kind===k?'selected':''}>${k}</option>`)}</select></div>
-      <div><label>Check URL</label><input name="check_url" value="${esc(c.url || '')}"></div>
-      <div><label>GitHub repo</label><input name="repo" value="${esc(c.repo || '')}"></div>
-      <div><label>Asset regex</label><input name="asset" value="${esc(c.asset || '')}"></div>
-      <div><label>Version path/key</label><input name="version_path" value="${esc(c.version || c.version_key || '')}"></div>
-      <div><label>Download URL</label><input name="download_url" value="${esc((r.download||{}).url || '')}"></div>
-      <div><label>Track</label><select name="track">${['latest','major','minor','patch'].map(k => `<option ${((r.track||{}).within||'latest')===k?'selected':''}>${k}</option>`)}</select></div>
-      <div><label>Track line</label><input name="track_line" value="${esc((r.track||{}).line || '')}"></div>
-      <div><label>Track lines</label><input name="track_lines" value="${esc(((r.track||{}).lines || []).join(','))}"></div>
-      <div><label>Retain</label><input name="retain" value="${r.retain || ''}"></div>
-      <div><label>App name (rebuild)</label><input name="app_name" placeholder="Google Chrome.app"></div>
+  const crateText = JSON.stringify(item.crate_json && Object.keys(item.crate_json).length ? item.crate_json : {}, null, 2);
+  const rebuildApp = crateRebuildApp(item.crate_json);
+  app.innerHTML = `<form id="lib-form">
+    <div class="card"><h2 style="margin:0">${isNew ? 'Add product' : 'Edit ' + esc(r.name || r.id)}</h2>
+      <p class="muted">Start from a hint if you can, test release detection and the asset, then confirm identity last.</p>
+      <p class="muted" id="hint-reason"></p>
     </div>
-    <label>crate.json</label>
-    <textarea name="crate_json">${esc(JSON.stringify(item.crate_json || {}, null, 2))}</textarea>
-    <div class="row" style="margin-top:0.8rem">
-      ${adminButtons('<button type="submit">Save</button>')}
-      ${!isNew ? adminButtons('<button type="button" class="secondary" id="product-delete">Delete</button>') : ''}
-      <a href="${back}"><button type="button" class="secondary">Back</button></a>
+    ${isNew ? `<div class="card setup-card"><h3>Start from a hint</h3>
+      <p class="muted">Search Homebrew, Installomator, and AutoPkg, then fill the cards from the match.</p>
+      <button type="button" id="open-hint-search">Search hints</button>
+    </div>` : ''}
+    <div class="card setup-card"><h3>Release detection</h3>
+      <div class="grid">
+        <div><label>Check kind</label><select name="check_kind"><option value="" ${c.kind?'':'selected'}>Choose a check</option>${['github-releases','sparkle','xml','json','http'].map(k => `<option value="${k}" ${c.kind===k?'selected':''}>${k}</option>`)}</select></div>
+        <div class="kind-fields" data-kind="github-releases"><label>GitHub repo</label><input name="repo" value="${esc(c.repo || '')}" placeholder="owner/repo"></div>
+        <div class="kind-fields" data-kind="sparkle xml json http"><label>Check URL</label><input name="check_url" value="${esc(c.url || '')}"></div>
+        <div class="kind-fields" data-kind="json"><label>Version path</label><input name="version_path" value="${esc(c.version || '')}" placeholder="releases.0.version"></div>
+        <div class="kind-fields" data-kind="xml"><label>Version key</label><input name="version_key" value="${esc(c.version_key || c.version || '')}"></div>
+        <div class="kind-fields" data-kind="json"><label>Published path</label><input name="published" value="${esc(c.published || '')}"></div>
+        <div class="kind-fields" data-kind="github-releases sparkle xml json http"><label>Version regex</label><input name="version_regex" value="${esc(c.version_regex || '')}"></div>
+      </div>
+      <div class="row" style="margin-top:0.8rem"><button type="button" id="test-release">Test release</button></div>
+      <p class="probe-result muted" id="release-result"></p>
     </div>
-    <p class="muted" id="lib-error"></p>
+    <div class="card setup-card"><h3>Find the asset</h3>
+      <div class="grid">
+        <div class="asset-fields" data-kind="github-releases"><label>Asset regex</label><input name="asset" value="${esc(c.asset || '')}" placeholder="^App-[0-9.]+\\.dmg$"></div>
+        <div class="asset-fields" data-kind="json"><label>Download path</label><input name="download_path" value="${esc(c.download || '')}"></div>
+        <div class="asset-fields" data-kind="xml"><label>Download key</label><input name="download_key" value="${esc(c.download_key || '')}"></div>
+        <div class="asset-fields" data-kind="http"><label>Download regex</label><input name="download_regex" value="${esc(c.download_regex || '')}"></div>
+        <div class="asset-fields" data-kind="sparkle xml json http"><label>Download URL</label><input name="download_url" value="${esc((r.download||{}).url || '')}" placeholder="optional static URL"></div>
+      </div>
+      <p class="muted asset-fields" data-kind="sparkle">The enclosure URL comes from the appcast. Set a download URL only to override it.</p>
+      <label>Rewrites, one from=to per line</label>
+      <textarea name="rewrites" style="min-height:4rem">${esc(rewriteText(r.download && r.download.rewrite))}</textarea>
+      <div class="row" style="margin-top:0.8rem"><button type="button" id="test-asset">Test asset</button></div>
+      <p class="probe-result muted" id="asset-result"></p>
+    </div>
+    <div class="card setup-card"><h3>Packaging</h3>
+      <div class="grid">
+        <div><label>Package style</label><select name="package_style"><option value="passthrough" ${rebuildApp ? '' : 'selected'}>Vendor pkg or dmg with pkg</option><option value="rebuild" ${rebuildApp ? 'selected' : ''}>Rebuild from app</option></select></div>
+        <div><label>App name (rebuild)</label><input name="app_name" value="${esc(rebuildApp)}" placeholder="Google Chrome.app"></div>
+        <div><label>Package ID</label><input name="package_id" value="${esc(r.bundle_id || r.id || '')}"></div>
+      </div>
+      <label>crate.json</label>
+      <textarea name="crate_json">${esc(crateText === '{}' ? '' : crateText)}</textarea>
+    </div>
+    <div class="card setup-card"><h3>Identity</h3>
+      <div class="grid">
+        <div><label>ID</label><input name="id" value="${esc(r.id || '')}" ${isNew ? '' : 'readonly'}></div>
+        <div><label>Name</label><input name="name" value="${esc(r.name || '')}"></div>
+        <div><label>Bundle ID</label><input name="bundle_id" value="${esc(r.bundle_id || '')}"></div>
+        <div><label>Team ID</label><input name="team_id" value="${esc(r.team_id || '')}"></div>
+        <div><label>Homepage</label><input name="homepage" value="${esc(r.homepage || '')}"></div>
+        <div><label>Track</label><select name="track">${['latest','major','minor','patch'].map(k => `<option ${((r.track||{}).within||'latest')===k?'selected':''}>${k}</option>`)}</select></div>
+        <div><label>Track line</label><input name="track_line" value="${esc((r.track||{}).line || '')}"></div>
+        <div><label>Track lines</label><input name="track_lines" value="${esc(((r.track||{}).lines || []).join(','))}"></div>
+        <div><label>Retain</label><input name="retain" value="${r.retain || ''}"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row">
+        ${adminButtons('<button type="submit">Save</button>')}
+        ${!isNew ? adminButtons('<button type="button" class="secondary" id="product-delete">Delete</button>') : ''}
+        <a href="${back}"><button type="button" class="secondary">Back</button></a>
+      </div>
+      <p class="muted" id="lib-error"></p>
+    </div>
   </form>`;
-  document.getElementById('lib-form').onsubmit = async (e) => {
+  const form = document.getElementById('lib-form');
+  state.crateDirty = !!(item.crate_json && Object.keys(item.crate_json).length);
+  bindSetupForm(form, isNew);
+  if (isNew && state.setupHint) {
+    const hint = state.setupHint;
+    const hintID = state.setupHintID || '';
+    const hintLines = state.setupHintLines || [];
+    state.setupHint = '';
+    state.setupHintID = '';
+    state.setupHintLines = [];
+    await applyHintPreview(hint, hintID, hintLines);
+  }
+  form.onsubmit = async (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    let crate;
-    try { crate = JSON.parse(fd.get('crate_json') || '{}'); } catch (err) { document.getElementById('lib-error').textContent = 'crate.json is not valid JSON'; return; }
-    const lines = String(fd.get('track_lines') || '').split(',').map(s => s.trim()).filter(Boolean);
+    const payload = readSetupForm(form);
+    if (!payload) return;
     try {
       if (isNew) {
-        await api('/api/library', { method: 'POST', body: JSON.stringify({
-          id: fd.get('id'), name: fd.get('name'), bundle_id: fd.get('bundle_id'), team_id: fd.get('team_id'),
-          check_kind: fd.get('check_kind'), check_url: fd.get('check_url'), repo: fd.get('repo'), asset: fd.get('asset'),
-          version_path: fd.get('version_path'), download_url: fd.get('download_url'),
-          track: fd.get('track'), track_line: fd.get('track_line'), track_lines: lines,
-          app_name: fd.get('app_name'), crate_json: crate
-        })});
+        await api('/api/library', { method: 'POST', body: JSON.stringify(payload.add) });
         location.hash = '#/products';
       } else {
-        const recipe = Object.assign({}, r, {
-          name: fd.get('name'), bundle_id: fd.get('bundle_id'), team_id: fd.get('team_id'),
-          retain: Number(fd.get('retain') || 0),
-          check: Object.assign({}, c, { kind: fd.get('check_kind'), url: fd.get('check_url'), repo: fd.get('repo'), asset: fd.get('asset'), version: fd.get('version_path') }),
-          download: Object.assign({}, r.download || {}, { url: fd.get('download_url') }),
-          track: { within: fd.get('track'), line: fd.get('track_line'), lines: lines }
-        });
-        await api('/api/library/' + encodeURIComponent(r.id || id), { method: 'PUT', body: JSON.stringify({ recipe, crate_json: crate, app_name: fd.get('app_name') }) });
+        await api('/api/library/' + encodeURIComponent(r.id || id), { method: 'PUT', body: JSON.stringify(payload.set) });
         location.hash = back;
       }
     } catch (err) {
@@ -329,6 +392,209 @@ async function renderProductEdit(id) {
       document.getElementById('lib-error').textContent = err.message;
     }
   };
+}
+
+function crateRebuildApp(crate) {
+  if (!crate || typeof crate !== 'object') return '';
+  for (const [key, value] of Object.entries(crate)) {
+    if (key === '$comment' || !value || typeof value !== 'object') continue;
+    const app = value.app;
+    if (app && typeof app === 'object' && app.src) {
+      const src = String(app.src);
+      const i = src.indexOf(':');
+      return i >= 0 ? src.slice(i + 1) : src;
+    }
+  }
+  return '';
+}
+
+function rewriteText(list) {
+  return (list || []).map(rw => (rw.from || '') + '=' + (rw.to || '')).join('\n');
+}
+
+function parseRewriteText(text) {
+  return String(text || '').split('\n').map(s => s.trim()).filter(Boolean).map(line => {
+    const i = line.indexOf('=');
+    if (i < 0) return { from: line, to: '' };
+    return { from: line.slice(0, i), to: line.slice(i + 1) };
+  });
+}
+
+function bindSetupForm(form, isNew) {
+  const kind = form.elements.check_kind;
+  const sync = () => {
+    const value = kind.value;
+    form.querySelectorAll('.kind-fields, .asset-fields').forEach(el => {
+      el.classList.toggle('hidden', !el.dataset.kind.split(' ').includes(value));
+    });
+    const downloadURL = form.elements.download_url;
+    if (downloadURL && downloadURL.value) {
+      const wrap = downloadURL.closest('.asset-fields');
+      if (wrap) wrap.classList.remove('hidden');
+    }
+  };
+  kind.onchange = () => { sync(); refreshSuggestedCrate(form); };
+  sync();
+  const crate = form.elements.crate_json;
+  crate.oninput = () => { state.crateDirty = true; };
+  ['app_name', 'package_id', 'package_style', 'bundle_id', 'id'].forEach(name => {
+    if (form.elements[name]) form.elements[name].onchange = () => refreshSuggestedCrate(form);
+  });
+  form.elements.package_style.onchange = () => {
+    form.elements.app_name.disabled = form.elements.package_style.value !== 'rebuild';
+    refreshSuggestedCrate(form);
+  };
+  form.elements.app_name.disabled = form.elements.package_style.value !== 'rebuild';
+  if (!state.crateDirty) refreshSuggestedCrate(form);
+  const openHint = document.getElementById('open-hint-search');
+  if (openHint) openHint.onclick = () => openHintDialog();
+  document.getElementById('test-release').onclick = () => runProbe(form, 'release');
+  document.getElementById('test-asset').onclick = () => runProbe(form, 'asset');
+}
+
+function refreshSuggestedCrate(form) {
+  if (state.crateDirty) return;
+  const id = form.elements.package_id.value || form.elements.bundle_id.value || form.elements.id.value || 'product';
+  const rebuild = form.elements.package_style.value === 'rebuild';
+  const appName = form.elements.app_name.value;
+  const manifest = rebuild
+    ? { $comment: 'Rebuild a component pkg from the app in the downloaded archive.', [id]: { app: { src: appName ? '{url}:' + appName : '{url}', dest: '/Applications' } } }
+    : { $comment: 'Vendor pkg, or a disk image that contains one. crate copies the installer through.', [id]: { app: '{url}' } };
+  form.elements.crate_json.value = JSON.stringify(manifest, null, 2);
+}
+
+function readSetupForm(form) {
+  const fd = new FormData(form);
+  let crate;
+  try { crate = JSON.parse(fd.get('crate_json') || '{}'); } catch (err) {
+    document.getElementById('lib-error').textContent = 'crate.json is not valid JSON';
+    return null;
+  }
+  const lines = String(fd.get('track_lines') || '').split(',').map(s => s.trim()).filter(Boolean);
+  const rewrites = parseRewriteText(fd.get('rewrites'));
+  const kind = fd.get('check_kind');
+  const add = {
+    id: fd.get('id'), name: fd.get('name'), bundle_id: fd.get('bundle_id'), team_id: fd.get('team_id'), homepage: fd.get('homepage'),
+    check_kind: kind, check_url: fd.get('check_url'), repo: fd.get('repo'), asset: fd.get('asset'),
+    version_path: fd.get('version_path'), version_key: fd.get('version_key'), version_regex: fd.get('version_regex'),
+    download_path: fd.get('download_path'), download_key: fd.get('download_key'), download_regex: fd.get('download_regex'),
+    download_url: fd.get('download_url'), published: fd.get('published'), rewrites,
+    track: fd.get('track'), track_line: fd.get('track_line'), track_lines: lines,
+    retain: Number(fd.get('retain') || 0),
+    package_id: fd.get('package_id'), app_name: fd.get('package_style') === 'rebuild' ? fd.get('app_name') : '',
+    crate_json: crate
+  };
+  const recipe = {
+    id: fd.get('id'), name: fd.get('name'), bundle_id: fd.get('bundle_id'), team_id: fd.get('team_id'), homepage: fd.get('homepage'),
+    retain: Number(fd.get('retain') || 0),
+    check: {
+      kind, url: fd.get('check_url'), repo: fd.get('repo'), asset: fd.get('asset'),
+      version: fd.get('version_path'), version_key: fd.get('version_key'), version_regex: fd.get('version_regex'),
+      download: fd.get('download_path'), download_key: fd.get('download_key'), download_regex: fd.get('download_regex'),
+      published: fd.get('published')
+    },
+    download: { url: fd.get('download_url'), rewrite: rewrites },
+    track: { within: fd.get('track'), line: fd.get('track_line'), lines: lines }
+  };
+  return { add, set: { recipe, crate_json: crate, app_name: add.app_name, retain: recipe.retain || undefined }, recipe };
+}
+
+async function runProbe(form, step) {
+  const payload = readSetupForm(form);
+  if (!payload) return;
+  const el = document.getElementById(step === 'asset' ? 'asset-result' : 'release-result');
+  el.className = 'probe-result muted';
+  el.textContent = 'Testing…';
+  try {
+    const data = await api('/api/library/probe', { method: 'POST', body: JSON.stringify({ step, recipe: payload.recipe }) });
+    const bits = [];
+    if (data.version) bits.push('version ' + data.version);
+    if (data.published_at) bits.push('published ' + fmt(data.published_at));
+    if (step === 'asset' && data.url) bits.push(data.url);
+    if (step === 'asset' && data.matched_assets && data.matched_assets.length) bits.push('matched ' + data.matched_assets.join(', '));
+    else if (data.assets && data.assets.length) bits.push('assets ' + data.assets.join(', '));
+    el.className = 'probe-result ok';
+    el.textContent = bits.join(' · ') || 'Check succeeded.';
+  } catch (err) {
+    el.className = 'probe-result bad';
+    el.textContent = err.message;
+  }
+}
+
+function fillSetupForm(form, preview) {
+  const r = preview.recipe || {};
+  const c = r.check || {};
+  const set = (name, value) => { if (form.elements[name] && value != null) form.elements[name].value = value; };
+  set('check_kind', c.kind || '');
+  set('repo', c.repo || '');
+  set('check_url', c.url || '');
+  set('version_path', c.version || '');
+  set('version_key', c.version_key || '');
+  set('published', c.published || '');
+  set('version_regex', c.version_regex || '');
+  set('asset', c.asset || '');
+  set('download_path', c.download || '');
+  set('download_key', c.download_key || '');
+  set('download_regex', c.download_regex || '');
+  set('download_url', (r.download || {}).url || '');
+  set('rewrites', rewriteText((r.download || {}).rewrite));
+  set('id', r.id || '');
+  set('name', r.name || '');
+  set('bundle_id', r.bundle_id || '');
+  set('team_id', r.team_id || '');
+  set('homepage', r.homepage || '');
+  set('track', (r.track || {}).within || 'latest');
+  set('track_line', (r.track || {}).line || '');
+  set('track_lines', ((r.track || {}).lines || preview.track_lines || []).join(','));
+  set('package_id', r.bundle_id || r.id || '');
+  if (preview.app_name) {
+    set('package_style', 'rebuild');
+    set('app_name', preview.app_name);
+  } else {
+    set('package_style', 'passthrough');
+  }
+  if (preview.crate_json) {
+    form.elements.crate_json.value = JSON.stringify(preview.crate_json, null, 2);
+    state.crateDirty = true;
+  } else {
+    state.crateDirty = false;
+    refreshSuggestedCrate(form);
+  }
+  form.elements.app_name.disabled = form.elements.package_style.value !== 'rebuild';
+  form.elements.check_kind.onchange();
+  const reason = document.getElementById('hint-reason');
+  if (reason) reason.textContent = preview.incomplete ? (preview.reason || 'This hint still needs a native check.') : '';
+}
+
+async function applyHintPreview(fromHint, id, trackLines) {
+  const form = document.getElementById('lib-form');
+  if (!form || !fromHint) return;
+  try {
+    const preview = await api('/api/hints/preview', { method: 'POST', body: JSON.stringify({ from_hint: fromHint, id: id || '', track_lines: trackLines || [] }) });
+    fillSetupForm(form, preview);
+  } catch (err) {
+    const reason = document.getElementById('hint-reason');
+    if (reason) reason.textContent = err.message;
+  }
+}
+
+function openHintDialog() {
+  document.getElementById('hint-dialog').classList.add('show');
+  document.getElementById('hint-dialog-q').focus();
+}
+function closeHintDialog() { document.getElementById('hint-dialog').classList.remove('show'); }
+
+async function searchHintDialog() {
+  const q = document.getElementById('hint-dialog-q').value;
+  const data = await api('/api/search?q=' + encodeURIComponent(q));
+  document.getElementById('hint-dialog-hits').innerHTML = (data.hits || []).map(h =>
+    `<p>${esc(h.name)} <span class="muted">${esc(h.hint)}</span> ${adminButtons(`<button type="button" data-pick-hint="${esc(h.source + ':' + h.id)}" data-key="${esc(h.key || '')}" data-lines="${esc((h.default_lines || []).join(','))}">Use this hint</button>`)}</p>`
+  ).join('') || '<p class="muted">No matches.</p>';
+  document.querySelectorAll('[data-pick-hint]').forEach(btn => btn.onclick = async () => {
+    closeHintDialog();
+    const lines = String(btn.dataset.lines || '').split(',').map(s => s.trim()).filter(Boolean);
+    await applyHintPreview(hintRef(btn.dataset.pickHint, btn.dataset.key), btn.dataset.key && !btn.dataset.key.includes(':') ? btn.dataset.key : '', lines);
+  });
 }
 
 let jobStream;
@@ -519,8 +785,20 @@ document.getElementById('pkg-dialog-close').onclick = closePackage;
 document.getElementById('pkg-dialog').addEventListener('click', (e) => {
   if (e.target.id === 'pkg-dialog') closePackage();
 });
+document.getElementById('hint-dialog-close').onclick = closeHintDialog;
+document.getElementById('hint-dialog-search').onclick = () => searchHintDialog().catch(err => {
+  document.getElementById('hint-dialog-hits').innerHTML = `<p class="muted">${esc(err.message)}</p>`;
+});
+document.getElementById('hint-dialog-q').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); searchHintDialog().catch(err => {
+    document.getElementById('hint-dialog-hits').innerHTML = `<p class="muted">${esc(err.message)}</p>`;
+  }); }
+});
+document.getElementById('hint-dialog').addEventListener('click', (e) => {
+  if (e.target.id === 'hint-dialog') closeHintDialog();
+});
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closePackage();
+  if (e.key === 'Escape') { closePackage(); closeHintDialog(); }
 });
 
 async function boot() {

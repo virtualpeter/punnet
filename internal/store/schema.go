@@ -114,6 +114,9 @@ CREATE TABLE IF NOT EXISTS hint_items (
   check_kind TEXT NOT NULL DEFAULT '',
   check_url TEXT NOT NULL DEFAULT '',
   repo TEXT NOT NULL DEFAULT '',
+  version_key TEXT NOT NULL DEFAULT '',
+  version_path TEXT NOT NULL DEFAULT '',
+  version_regex TEXT NOT NULL DEFAULT '',
   computed INTEGER NOT NULL DEFAULT 0,
   notes TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (source, id)

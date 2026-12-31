@@ -355,6 +355,42 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"hits": hits})
 }
 
+func (s *Server) handleHintPreview(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		FromHint   string   `json:"from_hint"`
+		ID         string   `json:"id"`
+		TrackLines []string `json:"track_lines"`
+	}
+	if err := decodeJSON(io.LimitReader(r.Body, 1<<20), &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if strings.TrimSpace(body.FromHint) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "from_hint is required"})
+		return
+	}
+	preview, err := s.engine().PreviewHint(body.ID, body.FromHint, body.TrackLines)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+func (s *Server) handleLibraryProbe(w http.ResponseWriter, r *http.Request) {
+	var opts ops.ProbeOpts
+	if err := decodeJSON(io.LimitReader(r.Body, 1<<20), &opts); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	result, err := s.engine().Probe(opts)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) handleHintImport(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Source string `json:"source"`

@@ -127,7 +127,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/library/{id}", s.adminAPI(s.handleLibrarySet))
 	mux.HandleFunc("DELETE /api/library/{id}", s.adminAPI(s.handleLibraryDelete))
 	mux.HandleFunc("GET /api/search", s.authAPI(s.handleSearch))
+	mux.HandleFunc("POST /api/hints/preview", s.adminAPI(s.handleHintPreview))
 	mux.HandleFunc("POST /api/hints/import", s.adminAPI(s.handleHintImport))
+	mux.HandleFunc("POST /api/library/probe", s.adminAPI(s.handleLibraryProbe))
 
 	mux.HandleFunc("GET /api/config", s.authAPI(s.handleConfigGet))
 	mux.HandleFunc("PUT /api/config", s.adminAPI(s.handleConfigPut))

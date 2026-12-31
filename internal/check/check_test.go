@@ -245,3 +245,23 @@ func TestHTTPRedirectVersion(t *testing.T) {
 		t.Fatalf("version %q", res.Version)
 	}
 }
+
+func TestHTTPBodyVersion(t *testing.T) {
+	srv := serve(t, []byte("<html>Latest version 4.8.1</html>"))
+	defer srv.Close()
+	r := &recipe.Recipe{
+		ID: "demo",
+		Check: recipe.Check{
+			Kind:         "http",
+			URL:          srv.URL,
+			VersionRegex: `version ([0-9.]+)`,
+		},
+	}
+	res, err := Run(fetch.New(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Version != "4.8.1" {
+		t.Fatalf("version %q", res.Version)
+	}
+}
